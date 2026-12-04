@@ -25,6 +25,8 @@ export default function SteamImportPanel({ isOpen, onClose }: SteamImportPanelPr
   const [onlyWithHours, setOnlyWithHours] = useState(true);
   const [candidates, setCandidates] = useState<SteamCandidate[]>([]);
   const [statuses, setStatuses] = useState<Record<number, GameStatus>>({});
+  const [prices, setPrices] = useState<Record<number, number | null>>({});
+  const [purchaseDates, setPurchaseDates] = useState<Record<number, string>>({});
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -34,6 +36,8 @@ export default function SteamImportPanel({ isOpen, onClose }: SteamImportPanelPr
     setLoading(true);
     setError('');
     setSelected(new Set());
+    setPrices({});
+    setPurchaseDates({});
     try {
       const list = await getSteamCandidates(showIgnored);
       setCandidates(list);
@@ -72,7 +76,12 @@ export default function SteamImportPanel({ isOpen, onClose }: SteamImportPanelPr
     setBusy(true);
     try {
       if (action === 'import') {
-        const count = await importSteamGames(appIds.map(appId => ({ appId, status: statuses[appId] })));
+        const count = await importSteamGames(appIds.map(appId => ({
+          appId,
+          status: statuses[appId],
+          price: prices[appId] ?? null,
+          purchaseDate: purchaseDates[appId] || null,
+        })));
         dispatch(fetchGames());
         sync(true); // in background: achievement e Platino dei nuovi giochi subito, non alla prossima sync automatica
         showToast('success', 'Giochi aggiunti', `${count} giochi aggiunti dalla libreria Steam`);
@@ -137,28 +146,69 @@ export default function SteamImportPanel({ isOpen, onClose }: SteamImportPanelPr
             </p>
           ) : (
             <ul className="divide-y divide-border-color">
-              {visible.map(c => (
-                <li key={c.appId} className="flex items-center gap-3 py-2">
-                  <input type="checkbox" checked={selected.has(c.appId)} onChange={() => toggle(c.appId)} aria-label={`Seleziona ${c.name}`} />
-                  <img src={c.coverImage} alt="" loading="lazy" className="w-24 h-11 object-cover rounded" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-text-primary font-medium truncate">{c.name}</p>
-                    <p className="text-xs text-text-secondary">
-                      {c.hoursPlayed} ore · {c.lastPlayedAt ? `giocato ${formatRelativeTime(c.lastPlayedAt).toLowerCase()}` : 'mai giocato'}
-                    </p>
-                  </div>
-                  {!showIgnored && (
-                    <select
-                      value={statuses[c.appId]}
-                      onChange={e => setStatuses(prev => ({ ...prev, [c.appId]: e.target.value as GameStatus }))}
-                      aria-label={`Stato di ${c.name}`}
-                      className="px-2 py-1 rounded-md border border-border-color bg-primary-bg text-text-primary text-sm"
-                    >
-                      {Status_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
-                  )}
-                </li>
-              ))}
+              {visible.map(c => {
+                const isSelected = selected.has(c.appId);
+                const price = prices[c.appId] ?? null;
+                return (
+                  <li key={c.appId} className="py-2">
+                    <div className="flex items-center gap-3">
+                      <input type="checkbox" checked={isSelected} onChange={() => toggle(c.appId)} aria-label={`Seleziona ${c.name}`} />
+                      <img src={c.coverImage} alt="" loading="lazy" className="w-24 h-11 object-cover rounded" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-text-primary font-medium truncate">{c.name}</p>
+                        <p className="text-xs text-text-secondary">
+                          {c.hoursPlayed} ore · {c.lastPlayedAt ? `giocato ${formatRelativeTime(c.lastPlayedAt).toLowerCase()}` : 'mai giocato'}
+                        </p>
+                      </div>
+                      {!showIgnored && (
+                        <select
+                          value={statuses[c.appId]}
+                          onChange={e => setStatuses(prev => ({ ...prev, [c.appId]: e.target.value as GameStatus }))}
+                          aria-label={`Stato di ${c.name}`}
+                          className="px-2 py-1 rounded-md border border-border-color bg-primary-bg text-text-primary text-sm"
+                        >
+                          {Status_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                      )}
+                    </div>
+                    {!showIgnored && isSelected && (
+                      <div className="mt-2 pl-7 flex flex-wrap items-center gap-2 text-xs">
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={price != null && price > 0 ? String(price) : ''}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setPrices(prev => ({ ...prev, [c.appId]: val === '' ? null : Math.max(0, Number(val)) }));
+                          }}
+                          placeholder="Family Share (€)"
+                          aria-label={`Prezzo di ${c.name}`}
+                          className="w-32 px-2 py-1 rounded-md border border-border-color bg-primary-bg text-text-primary"
+                        />
+                        {[{ label: 'Gratis', value: 0 }, { label: 'Regalato', value: -1 }].map(opt => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            aria-pressed={price === opt.value}
+                            onClick={() => setPrices(prev => ({ ...prev, [c.appId]: price === opt.value ? null : opt.value }))}
+                            className={`px-2 py-1 rounded-md border ${price === opt.value ? 'bg-accent-primary text-white border-accent-primary' : 'border-border-color text-text-secondary hover:text-accent-primary'}`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        <input
+                          type="date"
+                          value={purchaseDates[c.appId] ?? ''}
+                          onChange={e => setPurchaseDates(prev => ({ ...prev, [c.appId]: e.target.value }))}
+                          aria-label={`Data di acquisto di ${c.name}`}
+                          className="px-2 py-1 rounded-md border border-border-color bg-primary-bg text-text-primary"
+                        />
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

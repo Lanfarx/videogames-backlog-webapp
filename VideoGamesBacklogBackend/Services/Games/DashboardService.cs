@@ -13,6 +13,7 @@ public class DashboardService(AppDbContext dbContext) : IDashboardService
 {
     private const int MonthsShown = 12;
     private const int DaysShown = 365;
+    private const int TopGamesPerDay = 3;
 
     public async Task<DashboardDto> GetDashboardAsync(int userId)
     {
@@ -49,13 +50,26 @@ public class DashboardService(AppDbContext dbContext) : IDashboardService
     {
         var deltas = await dbContext.Activities
             .Where(a => a.Type == ActivityType.Played && a.UserId == userId && a.Timestamp >= from && a.HoursDelta > 0)
-            .Select(a => new { a.Timestamp, a.HoursDelta })
+            .Select(a => new { a.Timestamp, a.HoursDelta, a.GameTitle })
             .ToListAsync();
 
         return deltas
             .GroupBy(d => d.Timestamp.Date)
             .OrderBy(g => g.Key)
-            .Select(g => new DayValueDto(g.Key.ToString("yyyy-MM-dd"), g.Sum(d => d.HoursDelta)))
+            .Select(g =>
+            {
+                var byGame = g
+                    .GroupBy(d => d.GameTitle)
+                    .Select(gg => new DayGameDto(gg.Key, gg.Sum(x => x.HoursDelta)))
+                    .OrderByDescending(x => x.Hours)
+                    .ThenBy(x => x.Title)
+                    .ToList();
+                return new DayValueDto(
+                    g.Key.ToString("yyyy-MM-dd"),
+                    g.Sum(d => d.HoursDelta),
+                    byGame.Take(TopGamesPerDay).ToList(),
+                    Math.Max(0, byGame.Count - TopGamesPerDay));
+            })
             .ToList();
     }
 

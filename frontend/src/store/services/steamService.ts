@@ -55,7 +55,14 @@ export async function getSteamCandidates(ignored: boolean): Promise<SteamCandida
   return response.data;
 }
 
-export async function importSteamGames(items: { appId: number; status: GameStatus }[]): Promise<number> {
+export interface SteamImportPayload {
+  appId: number;
+  status: GameStatus;
+  price?: number | null;
+  purchaseDate?: string | null;
+}
+
+export async function importSteamGames(items: SteamImportPayload[]): Promise<number> {
   const response = await apiClient.post(`${API_BASE_URL}/import`, items);
   return response.data.count;
 }

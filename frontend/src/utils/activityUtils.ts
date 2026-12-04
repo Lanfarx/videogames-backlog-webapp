@@ -286,6 +286,14 @@ export function isBulkActivity(activity: Activity): boolean {
   );
 }
 
+export function splitBulkAddedActivity(activity: Activity): { header: string; titles: string[] } | null {
+  if (activity.type !== 'Added' || !isBulkActivity(activity) || !activity.additionalInfo) return null;
+  const sep = activity.additionalInfo.indexOf(': ');
+  if (sep === -1) return null;
+  const titles = activity.additionalInfo.slice(sep + 2).split(', ').filter(Boolean);
+  return titles.length > 0 ? { header: activity.additionalInfo.slice(0, sep), titles } : null;
+}
+
 export function getActivitytext(activity: Activity): string {
   if (isBulkActivity(activity)) {
     if (activity.additionalInfo && activity.additionalInfo.trim()) {

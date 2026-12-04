@@ -198,9 +198,16 @@ export interface MonthValue {
   value: number;
 }
 
+export interface DayGame {
+  title: string;
+  hours: number;
+}
+
 export interface DayValue {
   date: string; // yyyy-MM-dd
   value: number;
+  topGames: DayGame[];
+  otherGamesCount: number;
 }
 
 export interface DashboardSeries {

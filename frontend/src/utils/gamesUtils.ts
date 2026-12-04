@@ -111,9 +111,9 @@ export function calculateGameStats(games: Game[]): GameStats {
   };
 }
 
-// Dati che l'utente può dover completare a mano: prezzo non specificato, generi o anno di uscita mancanti
+// Dati che l'utente può dover completare a mano: generi o anno di uscita mancanti (Price == null indica Family Share / Game Pass)
 export function isMissingData(game: Game): boolean {
-  return game.Price == null || game.Genres.length === 0 || !game.ReleaseYear;
+  return game.Genres.length === 0 || !game.ReleaseYear;
 }
 
 // Valore su cui ordina ogni opzione; null = dato assente

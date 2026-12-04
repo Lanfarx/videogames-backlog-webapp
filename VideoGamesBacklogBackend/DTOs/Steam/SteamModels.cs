@@ -64,6 +64,8 @@ public class SteamImportItem
 {
     public int AppId { get; set; }
     public string Status { get; set; } = string.Empty;
+    public decimal? Price { get; set; }
+    public DateOnly? PurchaseDate { get; set; }
 }
 
 [UsedImplicitly(ImplicitUseTargetFlags.WithMembers)]

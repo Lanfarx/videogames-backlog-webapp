@@ -2,7 +2,8 @@ import React, { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity } from '../../types/activity';
 import { formatRelativeTime } from '../../utils/dateUtils';
-import { getActivitytext, getActivityIcon, isBulkActivity } from '../../utils/activityUtils';
+import { getActivitytext, getActivityIcon, isBulkActivity, splitBulkAddedActivity } from '../../utils/activityUtils';
+import BulkAddedTitles from './activities/BulkAddedTitles';
 
 interface ActivityCardProps {
   activity: Activity;
@@ -47,6 +48,7 @@ export default function ActivityCard({
   const formattedTime = formatRelativeTime(activity.timestamp);
   const icon = showIcon ? getActivityIcon(activity.type) : null;
   const { prefix, suffix, isLink } = parseActivityText(activity);
+  const bulkAdded = splitBulkAddedActivity(activity);
   
   // Genera il link alla pagina del gioco solo se è un gioco effettivo
   const gamePageUrl = `/library/${encodeURIComponent(activity.gameTitle.replace(/ /g, '_'))}`;
@@ -59,17 +61,22 @@ export default function ActivityCard({
       <div className="relative flex items-center justify-between">
         <div className={`flex-grow ${position === 'right' && showIcon ? 'text-right' : ''}`}>
           <div className={`text-sm text-text-primary font-medium font-secondary transition-colors duration-300 group-hover:text-accent-primary ${compact ? 'line-clamp-1' : ''}`}>
-            {prefix}
-            {isLink && (
-              <Link 
-                to={gamePageUrl}
-                className="text-accent-primary hover:text-accent-secondary font-semibold transition-colors duration-300 inline-block relative"
-              >
-                <span className="relative z-10">{activity.gameTitle}</span>
-              </Link>
+            {bulkAdded ? bulkAdded.header : (
+              <>
+                {prefix}
+                {isLink && (
+                  <Link 
+                    to={gamePageUrl}
+                    className="text-accent-primary hover:text-accent-secondary font-semibold transition-colors duration-300 inline-block relative"
+                  >
+                    <span className="relative z-10">{activity.gameTitle}</span>
+                  </Link>
+                )}
+                {suffix}
+              </>
             )}
-            {suffix}
           </div>
+          {bulkAdded && <BulkAddedTitles titles={bulkAdded.titles} />}
           <div className="text-xs text-text-secondary mt-1 transition-colors duration-300 group-hover:text-text-primary font-medium">
             {formattedTime}
           </div>

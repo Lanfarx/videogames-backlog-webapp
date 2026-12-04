@@ -505,7 +505,8 @@ public class ActivityService(
             return;
         }
 
-        AddActivity(games[0], userId, ActivityType.Added, $"Hai aggiunto {games.Count} giochi alla tua libreria", source,
+        var titles = string.Join(", ", games.Select(g => g.Title));
+        AddActivity(games[0], userId, ActivityType.Added, $"Hai aggiunto {games.Count} giochi alla tua libreria: {titles}", source,
             title: $"{games.Count} nuovi giochi aggiunti");
     }
 

@@ -4,9 +4,10 @@ import { useAppDispatch } from '../../../store/hooks';
 import { updateActivity, deleteActivity } from '../../../store/thunks/activityThunks';
 import { Activity } from '../../../types/activity';
 import { getActivityColor } from '../../../constants/gameConstants';
-import { getActivitytext } from '../../../utils/activityUtils';
+import { getActivitytext, splitBulkAddedActivity } from '../../../utils/activityUtils';
 import { useToast } from '../../../contexts/ToastContext';
 import ConfirmationModal from '../ConfirmationModal';
+import BulkAddedTitles from './BulkAddedTitles';
 
 interface ActivityHistoryRowProps {
   activity: Activity;
@@ -30,6 +31,7 @@ export default function ActivityHistoryRow({ activity, onChanged }: ActivityHist
   const [note, setNote] = useState('');
 
   const isPlayed = activity.type === 'Played';
+  const bulkAdded = splitBulkAddedActivity(activity);
 
   const startEditing = () => {
     setWhen(toLocalInput(activity.timestamp));
@@ -86,13 +88,14 @@ export default function ActivityHistoryRow({ activity, onChanged }: ActivityHist
           </form>
         ) : (
           <>
-            <span className="text-sm text-text-primary">{getActivitytext(activity)}</span>
+            <span className="text-sm text-text-primary">{bulkAdded ? bulkAdded.header : getActivitytext(activity)}</span>
             {activity.source === 'Steam' && (
               <span className="ml-2 px-1.5 py-0.5 text-xs rounded bg-secondary-bg border border-border-color text-text-secondary">Steam</span>
             )}
             {activity.gameId == null && (
               <span className="ml-2 text-xs text-text-secondary">gioco eliminato</span>
             )}
+            {bulkAdded && <BulkAddedTitles titles={bulkAdded.titles} />}
           </>
         )}
       </div>

@@ -172,6 +172,9 @@ public class SteamService(
 
     public async Task<int> ImportGamesAsync(int userId, List<SteamImportItem> items, CancellationToken cancellationToken = default)
     {
+        if (items.Any(i => i.Price < 0 && i.Price != -1))
+            throw new ArgumentException("Il prezzo non può essere negativo.");
+
         // Nome, ore e ultima sessione vengono da Steam, non dal client: si importano solo candidati veri
         var candidates = (await GetCandidatesAsync(userId, false, cancellationToken)).ToDictionary(c => c.AppId);
         var games = items
@@ -188,7 +191,8 @@ public class SteamService(
                     HoursPlayed = c.HoursPlayed,
                     LastPlayedAt = c.LastPlayedAt,
                     Status = Enum.TryParse<GameStatus>(i.Status, out var status) && Enum.IsDefined(status) ? status.ToString() : c.SuggestedStatus,
-                    PurchaseDate = null // Steam non espone la data d'acquisto
+                    Price = i.Price,
+                    PurchaseDate = i.PurchaseDate
                 };
             })
             .ToList();
