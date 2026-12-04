@@ -77,7 +77,7 @@ export default function Toast({
   return (
     <div
       className={`
-        fixed z-50 min-w-80 max-w-md w-auto mx-auto p-4 border rounded-lg shadow-lg backdrop-blur-sm
+        pointer-events-auto min-w-80 max-w-md w-auto p-4 border rounded-lg shadow-lg backdrop-blur-sm
         transition-all duration-300 ease-in-out transform
         ${getColorClasses()}
         ${isVisible && !isLeaving 
@@ -85,10 +85,6 @@ export default function Toast({
           : 'translate-x-full opacity-0 scale-95'
         }
       `}
-      style={{
-        top: '1rem',
-        right: '1rem',
-      }}
     >      <div className="flex items-start space-x-3">
         <div className="flex-shrink-0">
           {getIcon()}

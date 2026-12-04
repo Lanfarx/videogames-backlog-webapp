@@ -75,6 +75,7 @@ public class PlayerAchievementsResponse
 [UsedImplicitly(ImplicitUseTargetFlags.WithMembers)]
 public class PlayerStats
 {
+    public string? Error { get; set; }
     public List<PlayerAchievement> Achievements { get; set; } = [];
 }
 

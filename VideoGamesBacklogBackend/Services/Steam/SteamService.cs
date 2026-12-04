@@ -19,7 +19,8 @@ public class SteamService(
     AppDbContext context,
     IOptions<SteamSettings> steamSettings,
     IGameService gameService,
-    ICatalogService catalogService)
+    ICatalogService catalogService,
+    ILogger<SteamService> logger)
     : ISteamService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
@@ -93,6 +94,11 @@ public class SteamService(
 
             var hours = ToHours(steamGame.PlaytimeForever);
             var lastPlayed = ToDate(steamGame.RtimeLastPlayed);
+            // Se un gioco prima privo di ore/sessione (es. non ancora acquistato o privato) ora è giocato, si ricontrollano gli achievement
+            if (game.AchievementsTotal == 0 && ((game.HoursPlayed == 0 && hours > 0) || (game.LastPlayedAt == null && lastPlayed != null)))
+            {
+                game.AchievementsUnlocked = game.AchievementsTotal = null;
+            }
             // Anche una sessione breve, che non sposta le ore arrotondate, conta come giocato
             var played = hours > game.HoursPlayed || lastPlayed > game.LastPlayedAt;
             tracked.Add((game, game.HoursPlayed, game.Status, played, true));
@@ -110,7 +116,9 @@ public class SteamService(
 
         await FindMissingAppIdsAsync(library, cancellationToken);
         var warning = await UpdateAchievementsAsync(user.SteamId!,
-            tracked.Where(t => t.Game.SteamAppId != null).Select(t => (t.Game, t.Played)).ToList(), cancellationToken);
+            tracked.Where(t => t.Game.SteamAppId != null).Select(t => (t.Game, t.Played, t.Matched)).ToList(),
+            profileHasPublicGames: owned.Count > 0 || recent.Count > 0,
+            cancellationToken);
         var statusChanges = tracked
             .Select(t => (t.Game, Next: NextStatus(t.Game, t.Played, now), t.Matched))
             // Dei giochi non trovati Steam non dice né ore né ultima sessione: per loro vale solo il Platino
@@ -256,15 +264,24 @@ public class SteamService(
     /// (dettagli di gioco del profilo privati o limite di richieste): si riprova alla prossima sync.
     /// </summary>
     // Sequenziale di proposito: poche chiamate a sync, e in parallelo si rischia il limite di richieste Steam
-    private async Task<string?> UpdateAchievementsAsync(string steamId, List<(Game Game, bool Played)> games, CancellationToken cancellationToken)
+    private async Task<string?> UpdateAchievementsAsync(
+        string steamId,
+        List<(Game Game, bool Played, bool Matched)> games,
+        bool profileHasPublicGames,
+        CancellationToken cancellationToken)
     {
-        var toCheck = games
+        var playedGames = games.Where(g => g.Played && g.Game.AchievementsTotal != 0);
+        var newGames = games
             .Where(g => g.Game.AchievementsTotal == null && !g.Played)
-            .Take(MaxNewAchievementChecksPerSync)
-            .Concat(games.Where(g => g.Played && g.Game.AchievementsTotal != 0))
-            .Select(g => g.Game);
+            .OrderByDescending(g => g.Matched)
+            .Take(MaxNewAchievementChecksPerSync);
+        var toCheck = playedGames.Concat(newGames);
 
-        foreach (var game in toCheck)
+        var succeededCount = 0;
+        var anyGameHasAchievements = games.Any(g => g.Game.AchievementsTotal > 0);
+        var forbiddenMatchedGames = new List<Game>();
+
+        foreach (var (game, _, matched) in toCheck)
         {
             var url = $"https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?key={_steamApiKey}&steamid={steamId}&appid={game.SteamAppId}";
             using var response = await httpClient.GetAsync(url, cancellationToken);
@@ -272,14 +289,38 @@ public class SteamService(
             {
                 // "Requested app has no stats": il gioco non ha achievement, non si richiede più
                 game.AchievementsUnlocked = game.AchievementsTotal = 0;
+                succeededCount++;
+                continue;
+            }
+
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (!IsSteamPrivacyError(body))
+                {
+                    logger.LogWarning("Steam achievements 403 non di privacy per {Title} (AppId {AppId}): {Body}", game.Title, game.SteamAppId, body);
+                    return "Achievement non letti (Steam ha risposto 403), si riprova alla prossima sincronizzazione";
+                }
+
+                // Se GetOwnedGames e GetRecentlyPlayedGames sono entrambi vuoti e nessun altro gioco è leggibile, è davvero il profilo privato
+                if (!profileHasPublicGames && succeededCount == 0)
+                    return "Achievement non letti: rendi pubblici i dettagli di gioco del profilo Steam";
+
+                // Profilo pubblico: 403 su singolo gioco (non posseduto, marcato privato su Steam, Family Sharing o app ristretta)
+                logger.LogDebug("Steam achievements 403 per gioco singolo: {Title} (AppId {AppId}, Matched={Matched})", game.Title, game.SteamAppId, matched);
+                if (!matched)
+                {
+                    game.AchievementsUnlocked = game.AchievementsTotal = 0;
+                    continue;
+                }
+
+                forbiddenMatchedGames.Add(game);
                 continue;
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                return response.StatusCode == HttpStatusCode.Forbidden
-                    ? "Achievement non letti: rendi pubblici i dettagli di gioco del profilo Steam"
-                    : $"Achievement non letti (Steam ha risposto {(int)response.StatusCode}), si riprova alla prossima sincronizzazione";
+                return $"Achievement non letti (Steam ha risposto {(int)response.StatusCode}), si riprova alla prossima sincronizzazione";
             }
 
             var stats = JsonSerializer.Deserialize<PlayerAchievementsResponse>(
@@ -287,13 +328,41 @@ public class SteamService(
             var achievements = stats?.Playerstats.Achievements ?? [];
             game.AchievementsTotal = achievements.Count;
             game.AchievementsUnlocked = achievements.Count(a => a.Achieved == 1);
+            succeededCount++;
             // Platino: la data è quella dell'ultimo sblocco, non quella della sync (il cambio di stato la conserva)
             if (game.AchievementsTotal > 0 && game.AchievementsUnlocked == game.AchievementsTotal
                 && ToDate(achievements.Max(a => a.Unlocktime)) is DateTime lastUnlock)
                 game.PlatinumDate ??= DateOnly.FromDateTime(lastUnlock);
         }
 
+        if (forbiddenMatchedGames.Count > 0)
+        {
+            if (succeededCount > 0 || anyGameHasAchievements)
+            {
+                // Il profilo è pubblico (altri giochi hanno risposto): questi singoli titoli sono ristretti o privati su Steam
+                foreach (var game in forbiddenMatchedGames)
+                    game.AchievementsUnlocked = game.AchievementsTotal = 0;
+                return null;
+            }
+
+            return "Achievement non letti: rendi pubblici i dettagli di gioco del profilo Steam";
+        }
+
         return null;
+    }
+
+    private static bool IsSteamPrivacyError(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<PlayerAchievementsResponse>(body, JsonOptions);
+            return !string.IsNullOrEmpty(parsed?.Playerstats?.Error);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

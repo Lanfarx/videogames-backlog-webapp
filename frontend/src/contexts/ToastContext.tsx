@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, ReactNode } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useRef, useState, ReactNode } from 'react';
 import ToastContainer from '../components/ui/ToastContainer';
 import { ToastProps, ToastType } from '../components/ui/Toast';
 
@@ -23,9 +23,14 @@ interface ToastProviderProps {
 
 export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
   const [toasts, setToasts] = useState<ToastProps[]>([]);
+  const nextIdRef = useRef(0);
 
-  const showToast = (type: ToastType, title: string, message?: string, duration = 4000) => {
-    const id = Math.random().toString(36).substr(2, 9);
+  const removeToast = useCallback((id: string) => {
+    setToasts(prev => prev.filter(toast => toast.id !== id));
+  }, []);
+
+  const showToast = useCallback((type: ToastType, title: string, message?: string, duration = 4000) => {
+    const id = `toast-${++nextIdRef.current}-${Date.now()}`;
     const newToast: ToastProps = {
       id,
       type,
@@ -36,14 +41,12 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
     };
 
     setToasts(prev => [...prev, newToast]);
-  };
+  }, [removeToast]);
 
-  const removeToast = (id: string) => {
-    setToasts(prev => prev.filter(toast => toast.id !== id));
-  };
+  const value = useMemo(() => ({ showToast, removeToast }), [showToast, removeToast]);
 
   return (
-    <ToastContext.Provider value={{ showToast, removeToast }}>
+    <ToastContext.Provider value={value}>
       {children}
       <ToastContainer toasts={toasts} onRemoveToast={removeToast} />
     </ToastContext.Provider>

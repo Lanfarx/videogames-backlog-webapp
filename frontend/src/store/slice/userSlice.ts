@@ -6,6 +6,7 @@ interface UserState {
   isProfileLoading: boolean;
   profileLoadError: string | null;
   steamPendingCount: number; // giochi Steam da importare giocati di recente: badge della libreria
+  isSteamSyncing: boolean;
 }
 
 const initialState: UserState = {
@@ -13,6 +14,7 @@ const initialState: UserState = {
   isProfileLoading: false,
   profileLoadError: null,
   steamPendingCount: Number(localStorage.getItem('steamPendingCount')) || 0,
+  isSteamSyncing: false,
 };
 
 const userSlice = createSlice({
@@ -40,13 +42,17 @@ const userSlice = createSlice({
     setSteamPendingCount(state, action: PayloadAction<number>) {
       state.steamPendingCount = action.payload;
     },
+    setSteamSyncing(state, action: PayloadAction<boolean>) {
+      state.isSteamSyncing = action.payload;
+    },
     clearUserProfile(state) {
       state.profile = null;
       state.isProfileLoading = false;
       state.profileLoadError = null;
+      state.isSteamSyncing = false;
     },
   },
 });
 
-export const { setProfileLoading, setUserProfile, setProfileLoadError, setSteamSynced, setSteamPendingCount, clearUserProfile } = userSlice.actions;
+export const { setProfileLoading, setUserProfile, setProfileLoadError, setSteamSynced, setSteamPendingCount, setSteamSyncing, clearUserProfile } = userSlice.actions;
 export default userSlice.reducer;
