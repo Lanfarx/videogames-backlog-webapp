@@ -2,6 +2,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using VideoGamesBacklogBackend.Common.Configuration;
 using VideoGamesBacklogBackend.DTOs.Games;
 using VideoGamesBacklogBackend.DTOs.Steam;
@@ -24,9 +25,10 @@ public class SteamService(
     : ISteamService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+    private static readonly Regex YearRegex = new(@"\b(19|20)\d{2}\b", RegexOptions.Compiled);
 
-    // shortcut: massimo giochi arricchiti da RAWG per sync (fino a 2 chiamate ciascuno), alzare se la sync resta veloce
-    private const int MaxRawgEnrichPerSync = 10;
+    // shortcut: massimo giochi arricchiti (Steam Store / RAWG) per sync, alzare se la sync resta veloce
+    private const int MaxEnrichPerSync = 25;
     // shortcut: massimo giochi mai controllati per achievement a sync (1 chiamata ciascuno), alzare se la sync resta veloce
     private const int MaxNewAchievementChecksPerSync = 100;
     // shortcut: massimo giochi senza AppID cercati sullo store per sync (1 chiamata ciascuno)
@@ -142,7 +144,7 @@ public class SteamService(
             .ToList();
         var statusChangesCount = updatedGames.Count(u => u.StatusChanged);
 
-        var enrichedCount = await EnrichMissingDataAsync(userId, cancellationToken);
+        var enrichedCount = await EnrichMissingDataAsync(library, cancellationToken);
         user.LastSteamSyncAt = now;
         await context.SaveChangesAsync(cancellationToken);
 
@@ -407,42 +409,202 @@ public class SteamService(
     private static DateTime? ToDate(long unixSeconds) =>
         unixSeconds > 0 ? DateTimeOffset.FromUnixTimeSeconds(unixSeconds).UtcDateTime : null;
 
-    /// <summary>
-    /// Come il pulsante "Aggiorna dati mancanti" della pagina gioco, ma solo sui giochi Steam mai arricchiti
-    /// (Developer vuoto) e solo con un risultato RAWG dallo stesso titolo normalizzato: senza conferma umana
-    /// un dato sbagliato è peggio di uno mancante.
-    /// </summary>
-    private async Task<int> EnrichMissingDataAsync(int userId, CancellationToken cancellationToken)
-    {
-        var games = await context.Games
-            .Where(g => g.UserId == userId && g.Platform == "Steam" && (g.Developer == null || g.Developer == ""))
-            .OrderBy(g => g.Id)
-            .Take(MaxRawgEnrichPerSync)
-            .ToListAsync(cancellationToken);
+    private sealed record SteamStoreMetadata(
+        string? Developer,
+        string? Publisher,
+        string? CoverImage,
+        int? ReleaseYear,
+        string[] Genres,
+        int? Metacritic);
 
-        var enriched = 0;
-        foreach (var game in games)
+    private static bool IsMissingText(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value == "Sconosciuto";
+
+    private static bool IsMissingCover(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value.StartsWith("/placeholder.svg", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ApplyMetadata(
+        Game game,
+        string? developer,
+        string? publisher,
+        string? coverImage,
+        int? releaseYear,
+        IReadOnlyCollection<string> genres,
+        int? metacritic)
+    {
+        var changed = false;
+
+        if (IsMissingText(game.Developer) && !IsMissingText(developer))
         {
-            var search = await catalogService.SearchGamesAsync(game.Title, cancellationToken);
-            var match = search.Results.FirstOrDefault(r => string.Equals(r.Title, game.Title, StringComparison.OrdinalIgnoreCase))
-                ?? search.Results.FirstOrDefault(r => GameTitleMatcher.GetFullyNormalizedTitle(r.Title) == game.NormalizedTitle);
-            if (match == null)
+            game.Developer = developer;
+            changed = true;
+        }
+        if (IsMissingText(game.Publisher) && !IsMissingText(publisher))
+        {
+            game.Publisher = publisher;
+            changed = true;
+        }
+        if (IsMissingCover(game.CoverImage) && !IsMissingCover(coverImage))
+        {
+            game.CoverImage = coverImage;
+            changed = true;
+        }
+        if (game.ReleaseYear == 0 && releaseYear is > 0)
+        {
+            game.ReleaseYear = releaseYear.Value;
+            changed = true;
+        }
+        if (game.Genres.Length == 0 && genres.Count > 0)
+        {
+            game.Genres = [.. genres];
+            changed = true;
+        }
+        if ((game.Metacritic is null or 0) && metacritic is > 0)
+        {
+            game.Metacritic = metacritic.Value;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private async Task<(SteamStoreMetadata? Metadata, bool RateLimited)> FetchSteamStoreMetadataAsync(
+        int appId,
+        CancellationToken cancellationToken)
+    {
+        var url = $"https://store.steampowered.com/api/appdetails?appids={appId}&l=english";
+        try
+        {
+            using var response = await httpClient.GetAsync(url, cancellationToken);
+            if (!response.IsSuccessStatusCode)
             {
-                // Non riprovare a ogni sync: resta il pulsante manuale nella pagina del gioco
-                game.Developer = "Sconosciuto";
-                continue;
+                var rateLimited = response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
+                return (null, rateLimited);
             }
 
-            var details = await catalogService.GetGameDetailsAsync(match.Id.ToString(), cancellationToken);
-            if (details == null) continue; // errore RAWG temporaneo: si riprova alla prossima sync
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
 
-            game.Developer = details.Developer;
-            if (string.IsNullOrEmpty(game.Publisher)) game.Publisher = details.Publisher;
-            if (string.IsNullOrEmpty(game.CoverImage) && details.CoverImage != "/placeholder.svg") game.CoverImage = details.CoverImage;
-            if (game.ReleaseYear == 0 && details.ReleaseYear is > 0) game.ReleaseYear = details.ReleaseYear.Value;
-            if (game.Genres.Length == 0) game.Genres = [.. details.Genres];
-            if ((game.Metacritic is null or 0) && details.Metacritic > 0) game.Metacritic = details.Metacritic;
-            enriched++;
+            if (!doc.RootElement.TryGetProperty(appId.ToString(), out var appNode)
+                || !appNode.TryGetProperty("success", out var successProp)
+                || successProp.ValueKind != JsonValueKind.True
+                || !appNode.TryGetProperty("data", out var dataNode)
+                || dataNode.ValueKind != JsonValueKind.Object)
+            {
+                return (null, false);
+            }
+
+            string? developer = dataNode.TryGetProperty("developers", out var devs) && devs.ValueKind == JsonValueKind.Array && devs.GetArrayLength() > 0
+                ? devs[0].GetString()
+                : null;
+            string? publisher = dataNode.TryGetProperty("publishers", out var pubs) && pubs.ValueKind == JsonValueKind.Array && pubs.GetArrayLength() > 0
+                ? pubs[0].GetString()
+                : null;
+            string? coverImage = dataNode.TryGetProperty("header_image", out var header) ? header.GetString() : null;
+
+            int? releaseYear = null;
+            if (dataNode.TryGetProperty("release_date", out var relNode)
+                && relNode.TryGetProperty("date", out var dateProp)
+                && dateProp.GetString() is string dateText
+                && YearRegex.Match(dateText) is { Success: true } match
+                && int.TryParse(match.Value, out var parsedYear))
+            {
+                releaseYear = parsedYear;
+            }
+
+            var genres = new List<string>();
+            if (dataNode.TryGetProperty("genres", out var genresNode) && genresNode.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var g in genresNode.EnumerateArray())
+                {
+                    if (g.TryGetProperty("description", out var descProp) && !string.IsNullOrWhiteSpace(descProp.GetString()))
+                        genres.Add(descProp.GetString()!.Trim());
+                }
+            }
+
+            int? metacritic = null;
+            if (dataNode.TryGetProperty("metacritic", out var metaNode)
+                && metaNode.TryGetProperty("score", out var scoreProp)
+                && scoreProp.TryGetInt32(out var score) && score > 0)
+            {
+                metacritic = score;
+            }
+
+            return (new SteamStoreMetadata(
+                developer,
+                publisher,
+                coverImage,
+                releaseYear,
+                [.. genres.Distinct(StringComparer.OrdinalIgnoreCase)],
+                metacritic), false);
+        }
+        catch (Exception ex) when (ex is JsonException or HttpRequestException)
+        {
+            return (null, ex is HttpRequestException);
+        }
+    }
+
+    /// <summary>
+    /// Completa i metadati mancanti dei giochi Steam: usa prima lo Store Steam (appdetails tramite AppID esatto)
+    /// e ripiega su RAWG solo con corrispondenza sicura per titolo.
+    /// </summary>
+    private async Task<int> EnrichMissingDataAsync(List<Game> library, CancellationToken cancellationToken)
+    {
+        var games = library
+            .Where(g => string.IsNullOrEmpty(g.Developer) || (g.SteamAppId != null && (g.Genres.Length == 0 || g.ReleaseYear == 0)))
+            .OrderBy(g => g.Developer == "Sconosciuto" ? 1 : 0)
+            .ThenBy(g => g.Id)
+            .Take(MaxEnrichPerSync)
+            .ToList();
+
+        var enriched = 0;
+        var steamStoreRateLimited = false;
+
+        foreach (var game in games)
+        {
+            var changed = false;
+
+            if (game.SteamAppId is int appId && !steamStoreRateLimited)
+            {
+                var (meta, rateLimited) = await FetchSteamStoreMetadataAsync(appId, cancellationToken);
+                if (rateLimited)
+                {
+                    steamStoreRateLimited = true;
+                    logger.LogWarning("Steam Store appdetails limitato o non disponibile durante la sync; fallback su RAWG");
+                }
+                else if (meta != null)
+                {
+                    changed |= ApplyMetadata(game, meta.Developer, meta.Publisher, meta.CoverImage, meta.ReleaseYear, meta.Genres, meta.Metacritic);
+                }
+            }
+
+            var stillNeedsData = string.IsNullOrEmpty(game.Developer)
+                || game.Genres.Length == 0
+                || game.ReleaseYear == 0
+                || game.Metacritic is null or 0;
+
+            if (stillNeedsData && game.Developer != "Sconosciuto")
+            {
+                var search = await catalogService.SearchGamesAsync(game.Title, cancellationToken);
+                var match = search.Results.FirstOrDefault(r => string.Equals(r.Title, game.Title, StringComparison.OrdinalIgnoreCase))
+                    ?? search.Results.FirstOrDefault(r => GameTitleMatcher.GetFullyNormalizedTitle(r.Title) == game.NormalizedTitle);
+
+                if (match == null)
+                {
+                    // Non riprovare la ricerca RAWG a ogni sync: resta il pulsante manuale nella pagina del gioco
+                    if (string.IsNullOrEmpty(game.Developer)) game.Developer = "Sconosciuto";
+                }
+                else
+                {
+                    var details = await catalogService.GetGameDetailsAsync(match.Id.ToString(), cancellationToken);
+                    if (details != null)
+                    {
+                        changed |= ApplyMetadata(game, details.Developer, details.Publisher, details.CoverImage, details.ReleaseYear, details.Genres, details.Metacritic);
+                    }
+                }
+            }
+
+            if (changed) enriched++;
         }
 
         return enriched;

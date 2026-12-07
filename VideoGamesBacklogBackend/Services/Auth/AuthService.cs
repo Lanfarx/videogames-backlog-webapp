@@ -102,7 +102,7 @@ public class AuthService(
             issuer: jwtSettings.Issuer,
             audience: jwtSettings.Audience,
             claims: claims,
-            expires: DateTime.Now.AddMinutes(jwtSettings.ExpiryMinutes),
+            expires: DateTime.UtcNow.AddMinutes(jwtSettings.ExpiryMinutes),
             signingCredentials: creds
         );
 

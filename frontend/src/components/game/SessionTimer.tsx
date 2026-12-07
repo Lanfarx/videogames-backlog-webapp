@@ -69,7 +69,13 @@ export default function SessionTimer({ gameId, hoursPlayed }: SessionTimerProps)
     try {
       if (hours > 0) {
         const result = await updatePlaytime(gameId, hoursPlayed + hours);
-        if (result.meta.requestStatus !== 'fulfilled') throw new Error('Salvataggio non riuscito');
+        if (result.meta.requestStatus !== 'fulfilled') {
+          const isUnauthorized = 'error' in result && result.error?.message?.includes('401');
+          const msg = isUnauthorized
+            ? 'Sessione scaduta: rifai il login e clicca di nuovo Ferma (il timer resta salvato).'
+            : 'Salvataggio non riuscito';
+          throw new Error(msg);
+        }
       }
       writeStorage(carryKey(gameId), String(totalMinutes % 60));
       writeStorage(TIMER_KEY, null);

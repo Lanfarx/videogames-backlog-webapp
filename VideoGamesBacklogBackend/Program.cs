@@ -187,7 +187,7 @@ var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSetting
                        SecretKey = "hKJ8gQ2vP6nR9xM4L7wE1tY5uI8oP3qA6sD9fG2hJ5kN8mQ1wE4rT7yU0iO6pS3dF",
                        Issuer = "VideoGamesBacklogAPI",
                        Audience = "VideoGamesBacklogUsers",
-                       ExpiryMinutes = 60
+                       ExpiryMinutes = 10080
                    };
 
 builder.Services.AddAuthentication(options =>

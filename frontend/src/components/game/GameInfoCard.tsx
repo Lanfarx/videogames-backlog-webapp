@@ -10,6 +10,7 @@ import { useGameById } from '../../store/hooks/gamesHooks';
 import { getGameRating, formatAchievements } from '../../utils/gamesUtils';
 import { formatPrice, formatPurchaseDate } from '../../utils/gameDisplayUtils';
 import { useRAWGUpdate } from '../../hooks/useRAWGUpdate';
+import { useToast } from '../../contexts/ToastContext';
 
 interface GameInfoCardProps {
   game: Game;
@@ -29,6 +30,7 @@ const GameInfoCard = ({ game, onEditInfo, onUpdatePlaytime }: GameInfoCardProps)
   const prevRatingRef = useRef(calculatedRating);
   
   const { isUpdating, updateFromRAWG, missingData } = useRAWGUpdate(currentGame, onEditInfo);
+  const { showToast } = useToast();
 
   useEffect(() => {
     prevRatingRef.current = calculatedRating;
@@ -42,10 +44,10 @@ const GameInfoCard = ({ game, onEditInfo, onUpdatePlaytime }: GameInfoCardProps)
     try {
       const success = await updateFromRAWG();
       if (!success) {
-        console.warn('Nessun dato aggiuntivo trovato su RAWG per questo gioco');
+        showToast('info', 'Nessun dato trovato', 'Nessuna corrispondenza affidabile trovata su RAWG per questo titolo.');
       }
-    } catch (error) {
-      // Error handled in hook
+    } catch {
+      showToast('error', 'Aggiornamento non riuscito', 'Impossibile recuperare i dati da RAWG.');
     }
   };
 
