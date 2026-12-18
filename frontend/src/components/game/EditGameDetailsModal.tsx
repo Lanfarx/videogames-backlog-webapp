@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Game } from '../../types/game';
 import { useGameActions } from '../../store/hooks/gamesHooks';
 
@@ -9,6 +9,16 @@ interface EditGameDetailsModalProps {
   game: Game;
 }
 
+const toFormData = (game: Game) => ({
+  title: game.Title,
+  Developer: game.Developer,
+  Publisher: game.Publisher,
+  ReleaseYear: game.ReleaseYear,
+  Genres: (game.Genres || []).join(', '),
+  CoverImage: game.CoverImage,
+  Metacritic: game.Metacritic
+});
+
 const EditGameDetailsModal = ({
   isOpen,
   onClose,
@@ -16,15 +26,11 @@ const EditGameDetailsModal = ({
   game
 }: EditGameDetailsModalProps) => {
   const { update: updateGame } = useGameActions();
-  const [formData, setFormData] = useState({
-    title: game.Title,
-    Developer: game.Developer,
-    Publisher: game.Publisher,
-    ReleaseYear: game.ReleaseYear,
-    Genres: game.Genres.join(', '), // Convertiamo l'array in una stringa per il form
-    CoverImage: game.CoverImage,
-    Metacritic: game.Metacritic 
-  });
+  const [formData, setFormData] = useState(() => toFormData(game));
+
+  useEffect(() => {
+    if (isOpen) setFormData(toFormData(game));
+  }, [game, isOpen]);
 
   if (!isOpen) return null;
 
@@ -45,7 +51,7 @@ const EditGameDetailsModal = ({
       ReleaseYear: Number(formData.ReleaseYear),
       Genres: formData.Genres.split(',').map(genre => genre.trim()).filter(Boolean),
       CoverImage: formData.CoverImage,
-      Metacritic: Number(formData.Metacritic) || 0
+      Metacritic: formData.Metacritic === null || formData.Metacritic === undefined || isNaN(Number(formData.Metacritic)) ? -1 : Number(formData.Metacritic)
     };
     
     // Aggiorna il gioco usando il nuovo pattern unificato
@@ -117,10 +123,18 @@ const EditGameDetailsModal = ({
                   type="number"
                   id="Metacritic"
                   name="Metacritic"
-                  value={formData.Metacritic}
+                  value={formData.Metacritic ?? ""}
                   onChange={(e) => {
                     const value = e.target.value;
-                    let numericValue = Number.parseInt(value) || 0;
+                    if (value === "") {
+                      setFormData(prev => ({
+                        ...prev,
+                        Metacritic: null
+                      }));
+                      return;
+                    }
+                    let numericValue = Number.parseInt(value);
+                    if (isNaN(numericValue)) return;
                     
                     // Limita il valore tra 0 e 100
                     if (numericValue < 0) numericValue = 0;
@@ -142,6 +156,7 @@ const EditGameDetailsModal = ({
                   min="0"
                   max="100"
                   className="w-full px-3 py-2 border border-border-color rounded-lg bg-primary-bg text-text-primary focus:outline-none focus:border-accent-primary"
+                  placeholder="N.D."
                 />
               </div>              <div className="space-y-2">
                 <label htmlFor="ReleaseYear" className="block text-text-secondary font-secondary text-sm">
@@ -198,7 +213,7 @@ const EditGameDetailsModal = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-white rounded-lg bg-accent-primary hover:bg-accent-primary/90 transition-colors font-secondary"
+                className="px-4 py-2 text-white rounded-lg bg-accent-primary hover:opacity-90 transition-opacity font-secondary"
               >
                 Salva modifiche
               </button>

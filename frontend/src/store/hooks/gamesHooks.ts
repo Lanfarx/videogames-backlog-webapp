@@ -16,12 +16,13 @@ import {
   addCommentThunk,
   deleteCommentThunk,
   updateCommentThunk,
-  fetchGameStats,
-  fetchGamesPaginated
+  bulkUpdateStatusThunk,
+  bulkDeleteThunk
 } from '../thunks/gamesThunks';
-import { updatePaginatedGame, removePaginatedGame } from '../slice/gamesSlice';
-import { useEffect, useCallback, useState, useRef } from 'react';
+import { useEffect, useCallback, useState, useRef, useMemo } from 'react';
+import { calculateGameStats } from '../../utils/gamesUtils';
 import { useAppDispatch } from '../hooks';
+import type { GameStats } from '../../types/stats';
 
 export function useLoadGames() {
   const dispatch = useAppDispatch();
@@ -140,42 +141,13 @@ export function usePlatinumGames(): Game[] {
   return useGamesByStatus('Platinum');
 }
 
+// Calcolate dai giochi in memoria: restano sempre allineate alla libreria senza chiamate in più
 export function useGamesStats() {
-  const dispatch = useAppDispatch();
-  const stats = useSelector((state: RootState) => state.games.stats);
-  const loading = useSelector((state: RootState) => state.games.statsLoading);
-  const error = useSelector((state: RootState) => state.games.statsError);
-
-  const loadStats = useCallback(() => {
-    dispatch(fetchGameStats());
-  }, [dispatch]);
-
-  // Carica automaticamente le statistiche se non sono presenti
-  useEffect(() => {
-    if (!stats && !loading) {
-      loadStats();
-    }
-  }, [stats, loading, loadStats]);
-  return { 
-    stats: stats || { 
-      total: 0, 
-      inProgress: 0, 
-      completed: 0, 
-      notStarted: 0, 
-      abandoned: 0, 
-      platinum: 0, 
-      totalHours: 0,
-      totalSpent: 0,
-      averagePrice: 0,
-      freeGames: 0,
-      highestPrice: 0,
-      highestPriceGameTitle: undefined,
-      costPerHour: 0
-    }, 
-    loading, 
-    error, 
-    loadStats 
-  };
+  const games = useAllGames();
+  const loading = useSelector((state: RootState) => state.games.loading);
+  const error = useSelector((state: RootState) => state.games.error);
+  const stats = useMemo(() => calculateGameStats(games), [games]);
+  return { stats, loading, error };
 }
 
 export function useAllPlatforms(): GamePlatform[] {
@@ -203,8 +175,16 @@ export function useGameComments(GameId: number) {
   const Comments = game?.Comments || [];
   
   const loadComments = useCallback(() => {
-    dispatch(fetchComments(GameId));
+    if (GameId > 0) {
+      dispatch(fetchComments(GameId));
+    }
   }, [dispatch, GameId]);
+
+  useEffect(() => {
+    if (GameId > 0) {
+      loadComments();
+    }
+  }, [GameId, loadComments]);
   
   const addComment = useCallback(async (comment: GameComment) => {
     const result = await dispatch(addCommentThunk({ GameId, comment }));
@@ -256,55 +236,11 @@ export function useGameActions() {
     const result = await dispatch(deleteAllGamesThunk());
     return result;
   }, [dispatch]);
-  return { add, update, updateStatus, updatePlaytime, remove, removeAll };
-}
+  const updateStatusBulk = useCallback((ids: number[], status: string) => dispatch(bulkUpdateStatusThunk({ ids, status })), [dispatch]);
 
-// Hook combinato per azioni CRUD con aggiornamento paginazione
-export function useGameActionsWithPagination() {
-  const gameActions = useGameActions();
-  const { updateGameInPagination, removeGameFromPagination } = usePaginatedGames();
-  
-  const updateWithPagination = useCallback(async (id: number, data: GameUpdateInput) => {
-    const result = await gameActions.update(id, data);
-    // Se l'aggiornamento ha successo, aggiorna anche la paginazione locale
-    if (result.type.endsWith('/fulfilled')) {
-      updateGameInPagination(result.payload as Game);
-    }
-    return result;
-  }, [gameActions, updateGameInPagination]);
+  const removeBulk = useCallback((ids: number[]) => dispatch(bulkDeleteThunk(ids)), [dispatch]);
 
-  const updateStatusWithPagination = useCallback(async (id: number, status: string) => {
-    const result = await gameActions.updateStatus(id, status);
-    if (result.type.endsWith('/fulfilled')) {
-      updateGameInPagination(result.payload as Game);
-    }
-    return result;
-  }, [gameActions, updateGameInPagination]);
-
-  const updatePlaytimeWithPagination = useCallback(async (id: number, hoursPlayed: number) => {
-    const result = await gameActions.updatePlaytime(id, hoursPlayed);
-    if (result.type.endsWith('/fulfilled')) {
-      updateGameInPagination(result.payload as Game);
-    }
-    return result;
-  }, [gameActions, updateGameInPagination]);
-
-  const removeWithPagination = useCallback(async (id: number) => {
-    const result = await gameActions.remove(id);
-    if (result.type.endsWith('/fulfilled')) {
-      removeGameFromPagination(id);
-    }
-    return result;
-  }, [gameActions, removeGameFromPagination]);
-
-  return { 
-    add: gameActions.add,
-    update: updateWithPagination,
-    updateStatus: updateStatusWithPagination,
-    updatePlaytime: updatePlaytimeWithPagination,
-    remove: removeWithPagination,
-    removeAll: gameActions.removeAll
-  };
+  return { add, update, updateStatus, updatePlaytime, remove, removeAll, updateStatusBulk, removeBulk };
 }
 
 // Hook specifico per azioni di aggiornamento dello status
@@ -331,56 +267,6 @@ export function useGamePlaytimeActions() {
   return { updatePlaytime };
 }
 
-// Hook per la paginazione lato server
-export function usePaginatedGames() {  const dispatch = useAppDispatch();
-  const paginatedGames = useSelector((state: RootState) => state.games.paginatedGames);
-  const paginationData = useSelector((state: RootState) => state.games.paginationData);
-  const paginationLoading = useSelector((state: RootState) => state.games.paginationLoading);
-  const error = useSelector((state: RootState) => state.games.error);
-  
-  // Funzione per ottenere la pagina corrente da localStorage
-  const getSavedCurrentPage = useCallback(() => {
-    const savedPage = localStorage.getItem('libraryCurrentPage');
-    return savedPage ? parseInt(savedPage, 10) : 1;
-  }, []);
-  
-  const fetchPaginatedGames = useCallback(async (params: {
-    page: number;
-    pageSize: number;
-    filters?: any;
-    sortBy?: string;
-    sortOrder?: string;
-    search?: string;
-  }) => {
-    const result = await dispatch(fetchGamesPaginated(params));
-    return result;
-  }, [dispatch]);
-  const setSavedPage = useCallback((page: number) => {
-    localStorage.setItem('libraryCurrentPage', page.toString());
-  }, []);
-  
-  const resetSavedPage = useCallback(() => {
-    localStorage.setItem('libraryCurrentPage', '1');
-  }, []);  const updateGameInPagination = useCallback((game: Game) => {
-    dispatch(updatePaginatedGame(game));
-  }, [dispatch]);
-
-  const removeGameFromPagination = useCallback((gameId: number) => {
-    dispatch(removePaginatedGame(gameId));
-  }, [dispatch]);  return {
-    paginatedGames,
-    paginationData,
-    paginationLoading,
-    getSavedCurrentPage,
-    error,
-    fetchPaginatedGames,
-    setSavedPage,
-    resetSavedPage,
-    updateGameInPagination,
-    removeGameFromPagination
-  };
-}
-
 // Nuove funzioni spostate da statusUtils
 
 export interface StatusItem {
@@ -404,7 +290,7 @@ export function useStatusData(): StatusItem[] {
   }));
 }
 
-function getCountForStatus(stats: any, Status: GameStatus): number {
+function getCountForStatus(stats: GameStats, Status: GameStatus): number {
   switch (Status) {
     case 'InProgress': return stats.inProgress;
     case 'NotStarted': return stats.notStarted;

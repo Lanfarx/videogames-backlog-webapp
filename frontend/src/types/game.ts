@@ -11,9 +11,11 @@ export type GamePlatform =
   'PlayStation 4' | 
   'PlayStation 3' | 
   'Xbox' |
+  'Nintendo Switch 2' |
   'Nintendo Switch' | 
   'Steam' | 
   'Epic Games Store' | 
+  'Amazon Luna' |
   'GOG' | 
   'iOS' | 
   'Android';
@@ -22,7 +24,7 @@ export type GamePlatform =
  * Definizione delle opzioni di ordinamento
  */
 export type SortOption = 'title' | 'Platform' | 'ReleaseYear' | 'Rating' | 
-'HoursPlayed' | 'Price' | 'PurchaseDate' | 'CompletionDate' | 'PlatinumDate' | 'Metacritic';
+'HoursPlayed' | 'Price' | 'PurchaseDate' | 'CompletionDate' | 'PlatinumDate' | 'Metacritic' | 'Achievements';
 
 /**
  * Definizione dell'ordine di ordinamento
@@ -52,8 +54,8 @@ export interface GameBasicInfo {
  * Informazioni finanziarie del gioco
  */
 export interface GameFinancialInfo {
-  Price: number;
-  PurchaseDate?: string;
+  Price: number | null;
+  PurchaseDate?: string | null;
 }
 
 /**
@@ -77,7 +79,10 @@ export interface GameCompletionInfo {
  */
 export interface GamePlayInfo {
   HoursPlayed: number;
-  Metacritic: number;
+  LastPlayedAt?: string | null;
+  AchievementsUnlocked?: number | null; // solo giochi Steam; null = mai controllati
+  AchievementsTotal?: number | null;
+  Metacritic: number | null;
   Rating: number;
   Notes?: string;
 }
@@ -166,7 +171,7 @@ export interface GameUpdateInput extends Partial<Omit<Game, 'Review'>> {
 /**
  * Opzioni di visualizzazione per i giochi
  */
-export type GameViewMode = 'grid' | 'list';
+export type GameViewMode = 'grid' | 'list' | 'complete'; // complete = tabella dei giochi con dati mancanti
 
 /**
  * Tipo per i giochi di esempio usati nella ricerca automatica (sample games)

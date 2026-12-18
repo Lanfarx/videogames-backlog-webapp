@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Monitor, Clock, Calendar, MoreVertical } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { Game, GameStatus, GameFilters, SortOption, SortOrder } from '../../types/game';
+import type { LibrarySelection } from './librarySelection';
 import RatingStars from '../ui/atoms/RatingStars';
 import StatusBadge from '../ui/atoms/StatusBadge';
 import ThreeDotsModal from '../ui/ThreeDotsModal';
@@ -21,14 +22,16 @@ interface ListViewProps {
   onDelete?: (GameId: string) => void;
   onStatusChange?: (GameId: string, Status: GameStatus) => void;
   navigationParams?: NavigationParams;
+  selection?: LibrarySelection;
 }
 
-const ListView: React.FC<ListViewProps> = ({ games, onEdit, onDelete, onStatusChange, navigationParams }) => {
+export default function ListView({ games, onEdit, onDelete, onStatusChange, navigationParams, selection }: ListViewProps) {
   const [activeActionMenu, setActiveActionMenu] = useState<string | null>(null);  return (
     <div className="overflow-x-auto w-full min-w-0 library-list-view">
       <table className="w-full min-w-[800px] border-collapse">
         <thead>
           <tr className="bg-secondary-bg">
+            {selection && <th className="p-3 w-10 border-b border-border-color" />}
             <th className="text-left p-3 font-roboto font-medium text-sm text-text-secondary border-b border-border-color">
               Titolo
             </th>
@@ -72,6 +75,17 @@ const ListView: React.FC<ListViewProps> = ({ games, onEdit, onDelete, onStatusCh
                 index % 2 === 0 ? "bg-primary-bg" : "bg-secondary-bg/30"
               }`}
             >
+              {selection && (
+                <td className="p-3 border-b border-border-color">
+                  <input
+                    type="checkbox"
+                    checked={selection.selectedIds.has(game.id)}
+                    onChange={() => selection.onToggle(game.id)}
+                    aria-label={`Seleziona ${game.Title}`}
+                    className="h-4 w-4 cursor-pointer accent-accent-primary"
+                  />
+                </td>
+              )}
               <td className="p-3 border-b border-border-color">
                 <div className="flex items-center">
                   <div className="h-12 w-12 mr-3 overflow-hidden rounded relative">
@@ -79,6 +93,8 @@ const ListView: React.FC<ListViewProps> = ({ games, onEdit, onDelete, onStatusCh
                     <img
                       src={game.CoverImage || "/placeholder.svg"}
                       alt={game.Title}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   </div>                  <Link 
@@ -119,7 +135,7 @@ const ListView: React.FC<ListViewProps> = ({ games, onEdit, onDelete, onStatusCh
                   <span className="text-xs text-text-disabled">Non valutato</span>
                 )}
               </td>              <td className="p-3 border-b border-border-color font-roboto text-sm text-text-secondary">
-                {game.Price !== undefined ? formatPrice(game.Price) : "-"}
+                {game.Price !== undefined ? formatPrice(game.Price, game.Platform) : "-"}
               </td>              <td className="p-3 border-b border-border-color font-roboto text-sm text-text-secondary">
                 <div className="flex items-center">
                   <Calendar className="h-4 w-4 mr-1" />
@@ -176,6 +192,4 @@ const ListView: React.FC<ListViewProps> = ({ games, onEdit, onDelete, onStatusCh
       </table>
     </div>
   );
-};
-
-export default ListView;
+}

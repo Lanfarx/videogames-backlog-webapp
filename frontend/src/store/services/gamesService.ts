@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { Game, GameInput, GameUpdateInput, GameComment } from '../../types/game';
+import { BackendPaginatedResponse, mapPaginatedResponse } from '../../types/pagination';
 import { getToken } from '../../utils/getToken';
 import { API_CONFIG, buildApiUrl } from '../../config/api';
 
@@ -40,6 +41,9 @@ function mapGameFromApi(apiGame: any): Game {
     CompletionDate: apiGame.completionDate,
     PlatinumDate: apiGame.platinumDate,
     HoursPlayed: apiGame.hoursPlayed,
+    LastPlayedAt: apiGame.lastPlayedAt,
+    AchievementsUnlocked: apiGame.achievementsUnlocked,
+    AchievementsTotal: apiGame.achievementsTotal,
     Metacritic: apiGame.metacritic,
     Rating: apiGame.rating,
     Notes: apiGame.notes,
@@ -70,7 +74,10 @@ export const getGameById = async (id: number): Promise<Game> => {
 };
 
 // Ottieni informazioni pubbliche di un gioco (per visualizzare giochi di altri utenti)
-export const getGamePublicInfo = async (id: number): Promise<{
+export const getGamePublicInfo = async (
+  id: number,
+  options?: { signal?: AbortSignal }
+): Promise<{
   id: number;
   title: string;
   platform: string;
@@ -91,7 +98,9 @@ export const getGamePublicInfo = async (id: number): Promise<{
 }> => {
   // Utilizza apiClient che include automaticamente il token JWT se l'utente è autenticato
   // Questo permette al backend di identificare l'utente corrente e applicare i controlli di privacy
-  const res = await apiClient.get(`${API_URL}/public/${id}`);
+  const res = await apiClient.get(`${API_URL}/public/${id}`, {
+    signal: options?.signal
+  });
   return res.data;
 };
 
@@ -103,7 +112,7 @@ export const getGameByTitle = async (title: string): Promise<Game> => {
 };
 
 export const createGame = async (game: GameInput): Promise<Game> => {
-  const res = await apiClient.post<Game>(API_URL, game );
+  const res = await apiClient.post<Game>(API_URL, game);
   return mapGameFromApi(res.data);
 };
 
@@ -152,42 +161,8 @@ export const updateComment = async (GameId: number, commentId: number, comment: 
   return mapCommentFromApi(res.data);
 };
 
-// Statistiche
-export const getGameStats = async (): Promise<{
-  total: number;
-  inProgress: number;
-  completed: number;
-  notStarted: number;
-  abandoned: number;
-  platinum: number;
-  totalHours: number;
-  totalSpent: number;
-  averagePrice: number;
-  freeGames: number;
-  highestPrice: number;
-  highestPriceGameTitle?: string;
-  costPerHour: number;
-}> => {
-  const res = await apiClient.get(`${API_URL}/stats`);
-  return {
-    total: res.data.total,
-    inProgress: res.data.inProgress,
-    completed: res.data.completed,
-    notStarted: res.data.notStarted,
-    abandoned: res.data.abandoned,
-    platinum: res.data.platinum,
-    totalHours: res.data.totalHours,
-    totalSpent: res.data.totalSpent,
-    averagePrice: res.data.averagePrice,
-    freeGames: res.data.freeGames,
-    highestPrice: res.data.highestPrice,
-    highestPriceGameTitle: res.data.highestPriceGameTitle,
-    costPerHour: res.data.costPerHour
-  };
-};
-
 // Giochi in corso paginati
-export const getInProgressGamesPaginated = async (page: number = 1, pageSize: number = 6): Promise<{
+export const getInProgressGamesPaginated = async (page: number = 1, pageSize: number): Promise<{
   games: any[];
   currentPage: number;
   totalPages: number;
@@ -196,53 +171,52 @@ export const getInProgressGamesPaginated = async (page: number = 1, pageSize: nu
   hasNextPage: boolean;
   hasPreviousPage: boolean;
 }> => {
-  const res = await apiClient.get(`${API_URL}/in-progress?page=${page}&pageSize=${pageSize}`);
+  const res = await apiClient.get<BackendPaginatedResponse<any>>(`${API_URL}/in-progress?page=${page}&pageSize=${pageSize}`);
+  const paginated = mapPaginatedResponse(res.data);
   return {
-    games: res.data.games,
-    currentPage: res.data.currentPage,
-    totalPages: res.data.totalPages,
-    totalItems: res.data.totalItems,
-    pageSize: res.data.pageSize,
-    hasNextPage: res.data.hasNextPage,
-    hasPreviousPage: res.data.hasPreviousPage
+    games: paginated.items,
+    currentPage: paginated.currentPage,
+    totalPages: paginated.totalPages,
+    totalItems: paginated.totalItems,
+    pageSize: paginated.pageSize,
+    hasNextPage: paginated.hasNextPage,
+    hasPreviousPage: paginated.hasPreviousPage
   };
 };
 
-// Tutti i giochi paginati
-export const getGamesPaginated = async (
-  page: number = 1, 
-  pageSize: number = 12, 
-  filters?: string, 
-  sortBy?: string, 
-  sortOrder?: string, 
-  search?: string
-): Promise<{
-  games: Game[];
-  currentPage: number;
-  totalPages: number;
-  totalItems: number;
-  pageSize: number;
-  hasNextPage: boolean;
-  hasPreviousPage: boolean;
-}> => {
-  const params = new URLSearchParams({
-    page: page.toString(),
-    pageSize: pageSize.toString(),
-  });
-  
-  if (filters) params.append('filters', filters);
-  if (sortBy) params.append('sortBy', sortBy);
-  if (sortOrder) params.append('sortOrder', sortOrder);
-  if (search) params.append('search', search);
+export const bulkUpdateGamesStatus = async (gameIds: number[], status: string): Promise<Game[]> => {
+  const res = await apiClient.patch<Game[]>(`${API_URL}/bulk/status`, { gameIds, status });
+  return res.data.map(mapGameFromApi);
+};
 
-  const res = await apiClient.get(`${API_URL}/paginated?${params.toString()}`);
-  return {
-    games: res.data.games.map(mapGameFromApi),
-    currentPage: res.data.currentPage,
-    totalPages: res.data.totalPages,
-    totalItems: res.data.totalItems,
-    pageSize: res.data.pageSize,
-    hasNextPage: res.data.hasNextPage,
-    hasPreviousPage: res.data.hasPreviousPage
-  };
+export const bulkDeleteGames = async (gameIds: number[]): Promise<void> => {
+  await apiClient.delete(`${API_URL}/bulk`, { data: { gameIds } });
+};
+
+export interface MonthValue {
+  month: string; // yyyy-MM
+  value: number;
+}
+
+export interface DayGame {
+  title: string;
+  hours: number;
+}
+
+export interface DayValue {
+  date: string; // yyyy-MM-dd
+  value: number;
+  topGames: DayGame[];
+  otherGamesCount: number;
+}
+
+export interface DashboardSeries {
+  hoursPerMonth: MonthValue[];
+  backlogTrend: MonthValue[];
+  hoursPerDay: DayValue[];
+}
+
+export const getDashboardSeries = async (): Promise<DashboardSeries> => {
+  const res = await apiClient.get<DashboardSeries>(`${API_URL}/dashboard`);
+  return res.data;
 };

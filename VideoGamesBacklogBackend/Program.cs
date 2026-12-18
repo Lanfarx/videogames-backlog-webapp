@@ -1,19 +1,27 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Serialization;
-using VideoGamesBacklogBackend.Data;
-using VideoGamesBacklogBackend.Helpers;
-using VideoGamesBacklogBackend.Interfaces;
-using VideoGamesBacklogBackend.Models;
-using VideoGamesBacklogBackend.Services;
+using VideoGamesBacklogBackend.Common.Configuration;
+using VideoGamesBacklogBackend.Entities;
+using VideoGamesBacklogBackend.Infrastructure.Data;
+using VideoGamesBacklogBackend.Infrastructure.Middleware;
+using VideoGamesBacklogBackend.Interfaces.Catalog;
+using VideoGamesBacklogBackend.Mappers;
+using VideoGamesBacklogBackend.Services.Catalog;
+using VideoGamesBacklogBackend.Services.Steam;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
+using FluentValidation;
+using FluentValidation.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
+
 
 // Carica variabili d'ambiente dal file .env solo se non siamo in Docker
 if (Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") != "true")
@@ -23,7 +31,7 @@ if (Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") != "true")
     {
         foreach (var line in File.ReadAllLines(envFile))
         {
-            if (line.StartsWith("#") || string.IsNullOrWhiteSpace(line)) continue;
+            if (line.StartsWith('#') || string.IsNullOrWhiteSpace(line)) continue;
             
             var parts = line.Split('=', 2);
             if (parts.Length == 2)
@@ -36,18 +44,66 @@ if (Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") != "true")
 
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowAll",
-        policy => policy
-            .WithOrigins(Environment.GetEnvironmentVariable("CORS_ORIGINS") ?? "https://videogames-backlog-webapp.vercel.app")
+    options.AddPolicy("AllowAll", policy =>
+    {
+        var rawOrigins = Environment.GetEnvironmentVariable("CORS_ORIGINS") ?? "";
+        var configuredOrigins = rawOrigins
+            .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        configuredOrigins.Add("https://videogames-backlog-webapp.vercel.app");
+        configuredOrigins.Add("http://localhost:3000");
+        configuredOrigins.Add("http://localhost:5173");
+
+        policy.SetIsOriginAllowed(origin =>
+            {
+                if (string.IsNullOrWhiteSpace(origin)) return false;
+
+                if (configuredOrigins.Contains(origin)) return true;
+
+                if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+                {
+                    if (uri.Host.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+
+                return false;
+            })
             .AllowAnyHeader()
             .AllowAnyMethod()
-    );
+            .AllowCredentials();
+    });
 });
 
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
     {
-        options.JsonSerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+        options.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+    })
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>();
+            
+            var errors = context.ModelState
+                .Where(e => e.Value?.Errors.Count > 0)
+                .Select(e => new { Field = e.Key, Errors = e.Value?.Errors.Select(x => x.ErrorMessage).ToList() })
+                .ToList();
+                
+            logger.LogWarning("Validation failed for {Path}. Errors: {@Errors}", context.HttpContext.Request.Path, errors);
+            
+            var problemDetails = new Microsoft.AspNetCore.Mvc.ValidationProblemDetails(context.ModelState)
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "One or more validation errors occurred.",
+                Instance = context.HttpContext.Request.Path
+            };
+            
+            return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(problemDetails);
+        };
     });
 
 builder.Services.AddEndpointsApiExplorer();
@@ -87,7 +143,7 @@ builder.Services.AddSwaggerGen(c =>
 });
 
 // CONFIGURAZIONE DATABASE 
-builder.Services.AddDbContext<AppDbContext>(options =>
+builder.Services.AddDbContextPool<AppDbContext>(options =>
 {
     var connectionString = Environment.GetEnvironmentVariable("DATABASE_URL");
     if (string.IsNullOrEmpty(connectionString))
@@ -111,8 +167,6 @@ builder.Services.AddDbContext<AppDbContext>(options =>
         options.EnableSensitiveDataLogging();
         options.LogTo(Console.WriteLine, LogLevel.Information);
     }
-    
-    options.EnableServiceProviderCaching(false);
 });
 
 builder.Services.AddIdentity<User, IdentityRole<int>>()
@@ -129,14 +183,11 @@ builder.Services.Configure<IdentityOptions>(options =>
 
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("JwtSettings"));
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>() 
-                   ?? new JwtSettings 
-                   { 
-                       SecretKey = "hKJ8gQ2vP6nR9xM4L7wE1tY5uI8oP3qA6sD9fG2hJ5kN8mQ1wE4rT7yU0iO6pS3dF",
-                       Issuer = "VideoGamesBacklogAPI",
-                       Audience = "VideoGamesBacklogUsers",
-                       ExpiryMinutes = 60
-                   };
+var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>();
+if (jwtSettings == null || string.IsNullOrWhiteSpace(jwtSettings.SecretKey))
+{
+    throw new InvalidOperationException("JwtSettings:SecretKey is required.");
+}
 
 builder.Services.AddAuthentication(options =>
 {
@@ -159,72 +210,93 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization();
 
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddFixedWindowLimiter("PublicApi", policy =>
+    {
+        policy.PermitLimit = 100;
+        policy.Window = TimeSpan.FromMinutes(1);
+        policy.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        policy.QueueLimit = 5;
+    });
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+});
+
 // Configurazione Email Settings
 builder.Services.Configure<EmailSettings>(builder.Configuration.GetSection("EmailSettings"));
 
-// Dependency Injection
-builder.Services.AddScoped<IAuthService, AuthService>();
-builder.Services.AddScoped<IEmailService, EmailService>();
-builder.Services.AddScoped<IProfileService, ProfileService>();
-builder.Services.AddScoped<IGameService, GameService>();
-builder.Services.AddScoped<IActivityService, ActivityService>();
-builder.Services.AddScoped<IFriendshipService, FriendshipService>();
-builder.Services.AddScoped<INotificationService, NotificationService>();
-builder.Services.AddScoped<ISteamService, SteamService>();
-builder.Services.AddScoped<ICommunityService, CommunityService>();
-builder.Services.AddScoped<IWishlistService, WishlistService>();
-builder.Services.AddScoped<IRawgService, RawgService>();
-builder.Services.AddHttpClient();
-
-builder.Services.ConfigureHttpJsonOptions(options =>
-{
-    options.SerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
+// Configurazione Steam Settings
+builder.Services.Configure<SteamSettings>(options => {
+    options.ApiKey = builder.Configuration["SteamApiKey"] 
+                   ?? Environment.GetEnvironmentVariable("STEAM_API_KEY") 
+                   ?? string.Empty;
+    options.CronSecret = builder.Configuration["SteamCronSecret"]
+                       ?? Environment.GetEnvironmentVariable("STEAM_CRON_SECRET")
+                       ?? string.Empty;
 });
 
-builder.Services.Configure<JsonOptions>(options =>
-{
-    options.SerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
+// Configurazione RAWG Settings
+builder.Services.Configure<RawgSettings>(options => {
+    options.ApiKey = builder.Configuration["RawgApiKey"] 
+                   ?? builder.Configuration["RAWG_API_KEY"]
+                   ?? Environment.GetEnvironmentVariable("RAWG_API_KEY") 
+                   ?? Environment.GetEnvironmentVariable("RawgApiKey") 
+                   ?? Environment.GetEnvironmentVariable("REACT_APP_RAWG_API_KEY") 
+                   ?? string.Empty;
 });
+
+// Dependency Injection Automatizzata
+builder.Services.AddAutoMapper(cfg => cfg.AddProfile<AutoMapperProfile>());
+builder.Services.AddFluentValidationAutoValidation();
+builder.Services.AddValidatorsFromAssemblyContaining<Program>();
+var serviceInterfaces = typeof(Program).Assembly.GetTypes()
+    .Where(t => t.IsInterface && t.Name.EndsWith("Service") && t != typeof(ICatalogService) && t.Namespace != null && t.Namespace.StartsWith("VideoGamesBacklogBackend.Interfaces"));
+
+foreach (var serviceInterface in serviceInterfaces)
+{
+    var implementation = typeof(Program).Assembly.GetTypes()
+        .FirstOrDefault(t => t is { IsClass: true, IsAbstract: false } && serviceInterface.IsAssignableFrom(t));
+
+    if (implementation != null)
+    {
+        builder.Services.AddScoped(serviceInterface, implementation);
+    }
+}
+builder.Services.AddSingleton<SteamSyncCoordinator>();
+builder.Services.AddHttpClient<SteamClient>(c => c.Timeout = TimeSpan.FromSeconds(20));
+builder.Services.AddHttpClient<ICatalogService, CatalogService>(c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddMemoryCache();
+
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
 
 var app = builder.Build();
 
-// TEST CONNESSIONE DATABASE ALL'AVVIO (solo un test basico)
-try
-{
-    using var scope = app.Services.CreateScope();
-    var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    
-    var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-    var canConnect = await context.Database.CanConnectAsync(cts.Token);
-    
-    if (canConnect)
-    {
-        Console.WriteLine("✅ Database connection successful!");
-    }
-    else
-    {
-        Console.WriteLine("❌ Database connection failed");
-    }
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"❌ Database connection error: {ex.Message}");
-    Console.WriteLine("⚠️ Continuing startup - connection will be retried on first request");
-}
+// CORS abilitato come primissimo middleware per gestire le richieste preflight OPTIONS
+app.UseCors("AllowAll");
 
-// Configure the HTTP request pipeline
+// Aggiunta del Global Exception Handler Middleware
+app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
+app.UseResponseCompression();
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 
-app.UseCors("AllowAll");
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 
-Console.WriteLine("🚀 Application started successfully!");
-Console.WriteLine($"🌍 Environment: {app.Environment.EnvironmentName}");
+Console.WriteLine("Application started successfully!");
+Console.WriteLine($"Environment: {app.Environment.EnvironmentName}");
 
 app.Run();

@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useToast } from '../../contexts/ToastContext';
 import { resetPassword } from '../../store/services/authService';
 
-const ResetPasswordPage: React.FC = () => {
+export default function ResetPasswordPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [newPassword, setNewPassword] = useState('');
@@ -81,7 +81,7 @@ const ResetPasswordPage: React.FC = () => {
       </p>
       
       {error && (
-        <div className="mb-4 text-center text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">
+        <div className="mb-4 text-center text-sm text-accent-danger bg-accent-danger/10 border border-accent-danger/30 rounded-lg p-3 font-medium">
           {error}
         </div>
       )}
@@ -143,14 +143,14 @@ const ResetPasswordPage: React.FC = () => {
             }
           />
           {confirmPassword.length > 0 && !passwordMatch && (
-            <p className="text-xs text-red-600 mt-1">Le password non coincidono</p>
+            <p className="text-xs text-accent-danger mt-1 font-medium">Le password non coincidono</p>
           )}
         </div>
 
         <div className="flex justify-center">
           <button
             type="submit"
-            className="bg-accent-primary text-white font-secondary text-base shadow-md border-0 transition-colors duration-150 px-10 py-3 rounded-lg min-w-[200px] hover:bg-accent-primary/60 focus:outline-none focus:ring-2 focus:ring-accent-primary disabled:opacity-50 disabled:cursor-not-allowed"
+            className="bg-accent-primary text-white font-secondary text-base shadow-md border-0 transition-opacity duration-150 px-10 py-3 rounded-lg min-w-[200px] hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-accent-primary disabled:opacity-50 disabled:cursor-not-allowed"
             disabled={!newPassword || !confirmPassword || !passwordMatch || isLoading}
           >
             {isLoading ? 'Aggiornamento...' : 'Reimposta password'}
@@ -167,6 +167,4 @@ const ResetPasswordPage: React.FC = () => {
       </div>
     </>
   );
-};
-
-export default ResetPasswordPage;
+}

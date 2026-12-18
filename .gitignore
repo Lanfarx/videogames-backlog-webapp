@@ -34,6 +34,7 @@ yarn-error.log*
 *.swp
 *.swo
 *~
+.agents/
 
 # OS generated files
 .DS_Store
@@ -61,3 +62,8 @@ backups/
 # Temporary files
 *.tmp
 *.temp
+.codex/hooks.json
+.impeccable/config.json
+.impeccable/design.json
+PRODUCT.md
+DESIGN.md

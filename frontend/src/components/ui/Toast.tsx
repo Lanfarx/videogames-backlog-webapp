@@ -12,14 +12,14 @@ export interface ToastProps {
   onClose: (id: string) => void;
 }
 
-const Toast: React.FC<ToastProps> = ({
+export default function Toast({
   id,
   type,
   title,
   message,
   duration = 4000,
   onClose
-}) => {
+}: ToastProps) {
   const [isVisible, setIsVisible] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
 
@@ -77,7 +77,7 @@ const Toast: React.FC<ToastProps> = ({
   return (
     <div
       className={`
-        fixed z-50 min-w-80 max-w-md w-auto mx-auto p-4 border rounded-lg shadow-lg backdrop-blur-sm
+        pointer-events-auto min-w-80 max-w-md w-auto p-4 border rounded-lg shadow-lg backdrop-blur-sm
         transition-all duration-300 ease-in-out transform
         ${getColorClasses()}
         ${isVisible && !isLeaving 
@@ -85,10 +85,6 @@ const Toast: React.FC<ToastProps> = ({
           : 'translate-x-full opacity-0 scale-95'
         }
       `}
-      style={{
-        top: '1rem',
-        right: '1rem',
-      }}
     >      <div className="flex items-start space-x-3">
         <div className="flex-shrink-0">
           {getIcon()}
@@ -112,6 +108,4 @@ const Toast: React.FC<ToastProps> = ({
       </div>
     </div>
   );
-};
-
-export default Toast;
+}

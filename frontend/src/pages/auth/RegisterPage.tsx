@@ -7,7 +7,7 @@ import { useNavigate } from 'react-router-dom';
 import { register } from '../../store/services/authService';
 import { useToast } from '../../contexts/ToastContext';
 
-const RegisterPage: React.FC = () => {
+export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [UserName, setUserName] = useState('');
@@ -76,7 +76,7 @@ const RegisterPage: React.FC = () => {
       <>        <h2 className="font-montserrat font-semibold text-2xl text-text-primary mb-1">Crea il tuo account</h2>
         <p className="text-base text-text-secondary font-roboto mb-8">Inizia a organizzare la tua libreria di giochi</p>
         {error && (
-          <div className="mb-4 text-center text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">
+          <div className="mb-4 text-center text-sm text-accent-danger bg-accent-danger/10 border border-accent-danger/30 rounded-lg p-3 font-medium">
             {error}
           </div>
         )}
@@ -128,7 +128,7 @@ const RegisterPage: React.FC = () => {
             <p className="text-xs text-text-secondary mt-1">Minimo 8 caratteri, una maiuscola, un numero</p>
           </div>
           {confirmPassword.length > 0 && !passwordMatch && (
-            <p className="text-xs text-red-600">Le password non coincidono</p>
+            <p className="text-xs text-accent-danger mb-2 font-medium">Le password non coincidono</p>
           )}
           <Input
             label="Conferma password"
@@ -179,7 +179,7 @@ const RegisterPage: React.FC = () => {
            <div className="flex justify-center">
             <button
               type="submit"
-              className="bg-accent-primary text-white font-secondary text-base shadow-md border-0 transition-colors duration-150 px-10 mb-6 mt-8 rounded-lg h-12 min-w-[180px] hover:bg-accent-primary/60 focus:outline-none focus:ring-2 focus:ring-accent-primary"
+              className="bg-accent-primary text-white font-secondary text-base shadow-md border-0 transition-opacity duration-150 px-10 mb-6 mt-8 rounded-lg h-12 min-w-[180px] hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-accent-primary"
               disabled={!acceptTerms || !UserNameValid || !email || !password || !confirmPassword || !passwordMatch}
             >
               Crea un account
@@ -194,5 +194,3 @@ const RegisterPage: React.FC = () => {
       </>
   );
 };
-
-export default RegisterPage;

@@ -15,7 +15,7 @@ interface GameCardProps {
   Genres: string[];
 }
 
-const InProgressGameCard: React.FC<GameCardProps> = ({ 
+export default function InProgressGameCard({ 
   id,
   title, 
   CoverImage, 
@@ -23,7 +23,7 @@ const InProgressGameCard: React.FC<GameCardProps> = ({
   HoursPlayed, 
   Rating,
   Genres = []
-}) => {
+}: GameCardProps) {
   const navigate = useNavigate();
   // Ottieni il gioco aggiornato dallo stato globale Redux tramite hook custom
   const gameFromStore = useGameById(Number(id));
@@ -41,6 +41,8 @@ const InProgressGameCard: React.FC<GameCardProps> = ({
         <img 
           src={CoverImage || "/placeholder.svg"} 
           alt={title} 
+          loading="lazy"
+          decoding="async"
           className="w-full h-full object-cover transition-transform hover:scale-105" 
           onError={(e) => {
             const target = e.target as HTMLImageElement;
@@ -87,6 +89,4 @@ const InProgressGameCard: React.FC<GameCardProps> = ({
       </div>
     </div>
   );
-};
-
-export default InProgressGameCard;
+}

@@ -8,9 +8,9 @@ import { getProfile } from '../../store/services/profileService';
 import { getToken } from '../../utils/getToken';
 import { useToast } from '../../contexts/ToastContext';
 
-const LoginPage: React.FC = () => {
+export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);  const navigate = useNavigate();
@@ -37,7 +37,7 @@ const LoginPage: React.FC = () => {
         showToast('success', 'Login effettuato!', `Benvenuto/a ${profile.userName}!`);
       }
       navigate('/');    } catch (err: any) {
-      if (err.response && err.response.Status === 401) {
+      if (err.response?.status === 401) {
         const errorMessage = 'Credenziali non corrette.';
         setError(errorMessage);
         showToast('error', 'Errore di login', errorMessage);
@@ -53,7 +53,7 @@ const LoginPage: React.FC = () => {
         <h2 className="font-montserrat font-semibold text-2xl text-text-primary mb-1">Accedi al tuo account</h2>
         <p className="text-base text-text-secondary font-roboto mb-8">Bentornato nella tua libreria</p>
         {error && (
-          <div className="mb-4 text-center text-sm text-red-600 bg-red-50 border border-red-200 rounded p-2">
+          <div className="mb-4 text-center text-sm text-accent-danger bg-accent-danger/10 border border-accent-danger/30 rounded-lg p-3 font-medium">
             {error}
           </div>
         )}
@@ -97,7 +97,7 @@ const LoginPage: React.FC = () => {
           <div className="flex justify-center">
             <button
               type="submit"
-              className="bg-accent-primary text-white font-secondary text-base shadow-md border-0 transition-colors duration-150 px-10 mb-6 mt-8 rounded-lg h-12 min-w-[180px] hover:bg-accent-primary/60 focus:outline-none focus:ring-2 focus:ring-accent-primary"
+              className="bg-accent-primary text-white font-secondary text-base shadow-md border-0 transition-opacity duration-150 px-10 mb-6 mt-8 rounded-lg h-12 min-w-[180px] hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-accent-primary"
               disabled={!identifier || !password}
             >
               Accedi
@@ -111,5 +111,3 @@ const LoginPage: React.FC = () => {
       </>
   );
 }
-export default LoginPage;
-

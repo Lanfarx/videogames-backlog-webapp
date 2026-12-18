@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Monitor, Clock, MoreVertical, Award } from 'lucide-react';
+import { Monitor, Clock, MoreVertical, Award, Trophy } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { Game, GameStatus, GameFilters, SortOption, SortOrder } from '../../types/game';
+import type { LibrarySelection } from './librarySelection';
 import RatingStars from '../ui/atoms/RatingStars';
 import StatusBadge from '../ui/atoms/StatusBadge';
 import { useGameById } from '../../store/hooks/index';
-import { getGameRating } from '../../utils/gamesUtils';
+import { getGameRating, formatAchievements } from '../../utils/gamesUtils';
 import ThreeDotsModal from '../ui/ThreeDotsModal';
 import StatusIndicator from '../ui/atoms/StatusIndicator';
 import { formatPrice, formatPurchaseDate, formatPurchaseDateWithLabel, formatMetacriticScore } from '../../utils/gameDisplayUtils';
@@ -24,17 +25,20 @@ interface GameCardProps {
   onDelete?: (GameId: string) => void;
   onStatusChange?: (GameId: string, Status: GameStatus) => void;
   navigationParams?: NavigationParams;
+  selection?: LibrarySelection;
 }
 
-const GameCard: React.FC<GameCardProps> = ({ game, onEdit, onDelete, onStatusChange, navigationParams }) => {
+export default function GameCard({ game, onEdit, onDelete, onStatusChange, navigationParams, selection }: GameCardProps) {
   // Ottieni il gioco aggiornato dallo stato globale Redux
   const currentGame = useGameById(game.id) || game;
   const effectiveRating = currentGame.Rating ?? getGameRating(currentGame);
   const effectiveHours = currentGame.HoursPlayed;
+  const achievements = formatAchievements(currentGame);
   const [activeActionMenu, setActiveActionMenu] = useState<string | null>(null);
+  const isSelected = selection?.selectedIds.has(game.id) ?? false;
 
   return (
-    <div className="bg-primary-bg border border-border-color rounded-xl shadow-sm hover:shadow-md hover:border-accent-primary hover:translate-y-[-2px] transition-all h-[360px] relative">
+    <div className={`group bg-primary-bg border rounded-xl shadow-sm hover:shadow-md hover:border-accent-primary hover:translate-y-[-2px] transition-all h-[360px] relative ${isSelected ? 'border-accent-primary ring-2 ring-accent-primary' : 'border-border-color'}`}>
       {/* Indicatore di stato */}
       <StatusIndicator Status={currentGame.Status} />      {/* Copertina con link */}
       <Link 
@@ -44,7 +48,13 @@ const GameCard: React.FC<GameCardProps> = ({ game, onEdit, onDelete, onStatusCha
       >
         <div className="relative h-[180px] overflow-hidden">
           <div className="absolute inset-0 bg-accent-secondary/20 z-10"></div>
-          <img src={game.CoverImage || "/placeholder.svg"} alt={game.Title} className="w-full h-full object-cover" />
+          <img
+            src={game.CoverImage || "/placeholder.svg"}
+            alt={game.Title}
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-cover"
+          />
         </div>
       </Link>
 
@@ -67,24 +77,38 @@ const GameCard: React.FC<GameCardProps> = ({ game, onEdit, onDelete, onStatusCha
           <span className="mx-2">|</span>
           <Award className="h-4 w-4 mr-1 text-yellow-500" />
           <span className="font-roboto text-xs">{formatMetacriticScore(game.Metacritic)}</span>
-        </div>{/* Prezzo e Data di acquisto */}
-        <div className="mt-2 flex items-center justify-between text-text-secondary">
+        </div>        <div className="mt-2 flex items-center justify-between text-text-secondary">
           <span className="font-roboto text-xs">
-            {formatPurchaseDateWithLabel(game.PurchaseDate, game.Platform)}
+            {formatPurchaseDateWithLabel(game.PurchaseDate, game.Platform, game.Price)}
           </span>
-          {game.Price !== undefined && (
-            <span className="font-roboto text-xs">{formatPrice(game.Price)}</span>
+          {game.Price !== undefined && game.Price !== -1 && !(game.Price === 0 && !game.PurchaseDate) && (
+            <span className="font-roboto text-xs">{formatPrice(game.Price, game.Platform)}</span>
           )}
         </div>
 
         {/* Stato e Valutazione */}
         <div className="mt-2 flex items-center justify-between">
           <StatusBadge Status={currentGame.Status} />
+          {achievements && (
+            <span className="flex items-center font-roboto text-xs text-text-secondary" title="Achievement Steam sbloccati">
+              <Trophy className="h-3.5 w-3.5 mr-1" />{achievements}
+            </span>
+          )}
           {effectiveRating > 0 && (
             <RatingStars Rating={effectiveRating} showValue={false} size="sm" />
           )}
         </div>
       </div>
+
+      {selection && (
+        <input
+          type="checkbox"
+          checked={isSelected}
+          onChange={() => selection.onToggle(game.id)}
+          aria-label={`Seleziona ${game.Title}`}
+          className={`absolute top-4 left-3 z-20 h-5 w-5 cursor-pointer accent-accent-primary ${selection.selectedIds.size > 0 ? '' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+        />
+      )}
 
       {/* Menu azioni */}
       <div className="absolute top-2 right-2 z-20">
@@ -103,13 +127,12 @@ const GameCard: React.FC<GameCardProps> = ({ game, onEdit, onDelete, onStatusCha
             e.stopPropagation();
             setActiveActionMenu(activeActionMenu === game.id.toString() ? null : game.id.toString());
           }}
-          className="p-1 rounded-full text-text-secondary hover:text-accent-primary transition-colors"
+          className="w-11 h-11 flex items-center justify-center rounded-full text-text-secondary hover:text-accent-primary hover:bg-primary-bg/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary"
+          aria-label={`Opzioni per ${game.Title}`}
         >
           <MoreVertical className="h-5 w-5" />
         </button>
       </div>
     </div>
   );
-};
-
-export default GameCard;
+}

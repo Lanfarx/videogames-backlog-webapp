@@ -44,11 +44,39 @@ export function calculateTotalPlaytime(activities: Activity[]): number {
  * Calcola il tempo di gioco nelle ultime due settimane
  */
 export function calculateRecentPlaytime(activities: Activity[]): number {
-  return activities
-    .filter(a => a.type === 'Played' && a.additionalInfo && isInLastTwoWeeks(new Date(a.timestamp)))
-    .reduce((total, activity) => {
-      return total + extractHoursFromString(activity.additionalInfo);
-    }, 0);
+  const recentActivities = activities.filter(
+    a => a.type === 'Played' && a.additionalInfo && isInLastTwoWeeks(new Date(a.timestamp))
+  );
+
+  const syncBatches = new Map<string, number>();
+  recentActivities.forEach(a => {
+    const date = new Date(a.timestamp);
+    const minuteKey = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}`;
+    syncBatches.set(minuteKey, (syncBatches.get(minuteKey) || 0) + 1);
+  });
+
+  const recentPlaytime = recentActivities.reduce((total, activity) => {
+    if (activity.additionalInfo?.startsWith("-")) {
+      return total;
+    }
+    
+    const date = new Date(activity.timestamp);
+    const minuteKey = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}`;
+    
+    if ((syncBatches.get(minuteKey) || 0) > 3) {
+      return total;
+    }
+      
+    const hours = extractHoursFromString(activity.additionalInfo);
+    
+    if (hours > 168) {
+      return total;
+    }
+      
+    return total + hours;
+  }, 0);
+  
+  return recentPlaytime;
 }
 
 /**
@@ -102,6 +130,24 @@ export function sortActivitiesByDate(activities: Activity[]): Activity[] {
   return [...activities].sort((a, b) => 
     new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
   );
+}
+
+/**
+ * Raggruppa le attività per giorno (più recente prima), mantenendo l'ordine dato dentro ogni giorno
+ */
+export function groupActivitiesByDay(activities: Activity[]): { day: string; label: string; activities: Activity[] }[] {
+  const groups: { day: string; label: string; activities: Activity[] }[] = [];
+  activities.forEach(activity => {
+    const date = new Date(activity.timestamp);
+    const day = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    const last = groups[groups.length - 1];
+    if (last?.day === day) {
+      last.activities.push(activity);
+    } else {
+      groups.push({ day, label: date.toLocaleDateString('it-IT', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }), activities: [activity] });
+    }
+  });
+  return groups;
 }
 
 /**
@@ -227,7 +273,41 @@ export function getActivityIcon(type: ActivityType): React.ReactNode {
   }
 }
 
+export function isBulkActivity(activity: Activity): boolean {
+  if (!activity) return false;
+  const title = (activity.gameTitle || '').toLowerCase();
+  const info = (activity.additionalInfo || '').toLowerCase();
+  return (
+    title.includes('giochi aggiornati') ||
+    title.includes('giochi aggiunti') ||
+    title.includes('nuovi giochi') ||
+    info.startsWith('hai aggiornato') ||
+    info.startsWith('hai aggiunto')
+  );
+}
+
+export function splitBulkAddedActivity(activity: Activity): { header: string; titles: string[] } | null {
+  if (activity.type !== 'Added' || !isBulkActivity(activity) || !activity.additionalInfo) return null;
+  const sep = activity.additionalInfo.indexOf(': ');
+  if (sep === -1) return null;
+  const titles = activity.additionalInfo.slice(sep + 2).split(', ').filter(Boolean);
+  return titles.length > 0 ? { header: activity.additionalInfo.slice(0, sep), titles } : null;
+}
+
 export function getActivitytext(activity: Activity): string {
+  if (isBulkActivity(activity)) {
+    if (activity.additionalInfo && activity.additionalInfo.trim()) {
+      return activity.additionalInfo;
+    }
+    if (activity.type === 'Played') {
+      return `Hai aggiornato le ore di gioco per ${activity.gameTitle}`;
+    }
+    if (activity.type === 'Added') {
+      return `Hai aggiunto ${activity.gameTitle} alla tua libreria`;
+    }
+    return activity.gameTitle;
+  }
+
   switch(activity.type) {
     case "Completed":
       return `Hai completato ${activity.gameTitle}`;    
@@ -264,6 +344,3 @@ export function getActivitytext(activity: Activity): string {
   }
 }
 
-// Le funzioni di creazione attività locali sono state rimosse in favore della creazione automatica lato backend
-// Quando si eseguono operazioni sui giochi (aggiungere, modificare stato, ore, rating), 
-// il backend crea automaticamente le attività corrispondenti tramite ActivityService
