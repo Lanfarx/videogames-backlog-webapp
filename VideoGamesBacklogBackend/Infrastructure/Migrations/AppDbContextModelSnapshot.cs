@@ -17,7 +17,7 @@ namespace VideoGamesBacklogBackend.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.5")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -191,7 +191,11 @@ namespace VideoGamesBacklogBackend.Migrations
 
                     b.HasIndex("GameId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "Timestamp");
+
+                    b.HasIndex("UserId", "GameId", "Timestamp");
+
+                    b.HasIndex("UserId", "Type", "Timestamp");
 
                     b.ToTable("Activities");
                 });
@@ -376,7 +380,9 @@ namespace VideoGamesBacklogBackend.Migrations
 
                     b.HasIndex("NormalizedTitle");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "NormalizedTitle");
+
+                    b.HasIndex("UserId", "SteamAppId");
 
                     b.ToTable("Games");
                 });

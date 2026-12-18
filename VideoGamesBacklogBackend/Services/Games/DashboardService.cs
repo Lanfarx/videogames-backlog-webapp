@@ -15,63 +15,64 @@ public class DashboardService(AppDbContext dbContext) : IDashboardService
     private const int DaysShown = 365;
     private const int TopGamesPerDay = 3;
 
+    internal sealed record PlayedSession(DateTime Timestamp, int HoursDelta, string GameTitle);
+
     public async Task<DashboardDto> GetDashboardAsync(int userId)
     {
         var now = DateTime.UtcNow;
         var thisMonth = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         var months = Enumerable.Range(0, MonthsShown).Select(i => thisMonth.AddMonths(i - MonthsShown + 1)).ToList();
+        var daysFrom = now.Date.AddDays(1 - DaysShown);
+        var earliest = months[0] < daysFrom ? months[0] : daysFrom;
+
+        var sessions = await dbContext.Activities
+            .AsNoTracking()
+            .Where(a => a.Type == ActivityType.Played && a.UserId == userId && a.Timestamp >= earliest)
+            .Select(a => new PlayedSession(a.Timestamp, a.HoursDelta, a.GameTitle))
+            .ToListAsync();
 
         return new DashboardDto
         {
-            HoursPerMonth = await GetHoursPerMonthAsync(userId, months),
+            HoursPerMonth = BuildHoursPerMonth(sessions, months),
             BacklogTrend = await GetBacklogTrendAsync(userId, months),
-            HoursPerDay = await GetHoursPerDayAsync(userId, now.Date.AddDays(1 - DaysShown))
+            HoursPerDay = BuildHoursPerDay(sessions, daysFrom)
         };
     }
 
-    private async Task<List<MonthValueDto>> GetHoursPerMonthAsync(int userId, List<DateTime> months)
+    internal static List<MonthValueDto> BuildHoursPerMonth(IReadOnlyList<PlayedSession> sessions, IReadOnlyList<DateTime> months)
     {
-        var from = months[0];
-        var deltas = await dbContext.Activities
-            .Where(a => a.Type == ActivityType.Played && a.UserId == userId && a.Timestamp >= from)
-            .Select(a => new { a.Timestamp, a.HoursDelta })
-            .ToListAsync();
-
+        var firstMonth = months[0];
         // Le correzioni al ribasso possono rendere negativo un mese: non è un dato da mostrare
         return months
             .Select(m => new MonthValueDto(FormatMonth(m),
-                Math.Max(0, deltas.Where(d => d.Timestamp.Year == m.Year && d.Timestamp.Month == m.Month).Sum(d => d.HoursDelta))))
+                Math.Max(0, sessions
+                    .Where(s => s.Timestamp >= firstMonth && s.Timestamp.Year == m.Year && s.Timestamp.Month == m.Month)
+                    .Sum(s => s.HoursDelta))))
             .ToList();
     }
 
     // Ore per giorno dalle sessioni registrate: i giorni senza ore non compaiono.
     // Le ore Steam sono attribuite al giorno della sincronizzazione, non a quello in cui si è giocato davvero.
-    private async Task<List<DayValueDto>> GetHoursPerDayAsync(int userId, DateTime from)
-    {
-        var deltas = await dbContext.Activities
-            .Where(a => a.Type == ActivityType.Played && a.UserId == userId && a.Timestamp >= from && a.HoursDelta > 0)
-            .Select(a => new { a.Timestamp, a.HoursDelta, a.GameTitle })
-            .ToListAsync();
-
-        return deltas
-            .GroupBy(d => d.Timestamp.Date)
+    internal static List<DayValueDto> BuildHoursPerDay(IReadOnlyList<PlayedSession> sessions, DateTime from) =>
+        sessions
+            .Where(s => s.Timestamp >= from && s.HoursDelta > 0)
+            .GroupBy(s => s.Timestamp.Date)
             .OrderBy(g => g.Key)
             .Select(g =>
             {
                 var byGame = g
-                    .GroupBy(d => d.GameTitle)
+                    .GroupBy(s => s.GameTitle)
                     .Select(gg => new DayGameDto(gg.Key, gg.Sum(x => x.HoursDelta)))
                     .OrderByDescending(x => x.Hours)
                     .ThenBy(x => x.Title)
                     .ToList();
                 return new DayValueDto(
                     g.Key.ToString("yyyy-MM-dd"),
-                    g.Sum(d => d.HoursDelta),
+                    g.Sum(s => s.HoursDelta),
                     byGame.Take(TopGamesPerDay).ToList(),
                     Math.Max(0, byGame.Count - TopGamesPerDay));
             })
             .ToList();
-    }
 
     // Giochi da iniziare a fine mese: entrati in libreria entro quella data e non ancora iniziati.
     // L'inizio è la prima attività non "Added"; chi non è più da iniziare e non ha attività conta come iniziato al suo ingresso.
@@ -79,10 +80,12 @@ public class DashboardService(AppDbContext dbContext) : IDashboardService
     private async Task<List<MonthValueDto>> GetBacklogTrendAsync(int userId, List<DateTime> months)
     {
         var games = await dbContext.Games
+            .AsNoTracking()
             .Where(g => g.UserId == userId)
             .Select(g => new { g.Id, g.Status, g.PurchaseDate, g.AddedAt })
             .ToListAsync();
         var firstStarts = await dbContext.Activities
+            .AsNoTracking()
             .Where(a => a.Type != ActivityType.Added && a.UserId == userId && a.GameId != null) // null = gioco eliminato
             .GroupBy(a => a.GameId!.Value)
             .Select(g => new { GameId = g.Key, Start = g.Min(a => a.Timestamp) })

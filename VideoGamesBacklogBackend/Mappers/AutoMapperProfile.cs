@@ -8,6 +8,7 @@ using VideoGamesBacklogBackend.DTOs.Social;
 using VideoGamesBacklogBackend.DTOs.Users;
 using VideoGamesBacklogBackend.DTOs.Wishlist;
 using VideoGamesBacklogBackend.Entities;
+using VideoGamesBacklogBackend.Services.Games;
 
 namespace VideoGamesBacklogBackend.Mappers;
 
@@ -48,30 +49,7 @@ public class AutoMapperProfile : Profile
         CreateMap<AddToWishlistDto, Wishlist>()
             .ForMember(dest => dest.AddedDate, opt => opt.MapFrom(src => DateOnly.FromDateTime(DateTime.UtcNow)));
 
-        // Activity
-        CreateMap<CreateActivityDto, Activity>()
-            .ForMember(dest => dest.Timestamp, opt => opt.MapFrom(src => DateTime.UtcNow));
-        CreateMap<UpdateActivityDto, Activity>()
-            .ForAllMembers(opts => opts.Condition((_, _, srcMember) => srcMember != null));
-
-        // Base mapping for Activity -> ActivityDto (Complex parts can be handled with AfterMap or manual mapping)
-        CreateMap<Activity, ActivityDto>()
-            .ForMember(dest => dest.GameImageUrl, opt => opt.MapFrom(src => src.Game != null ? src.Game.CoverImage : null))
-            .ForMember(dest => dest.CommentsCount, opt => opt.MapFrom(src => src.ActivityComments.Count))
-            .ForMember(dest => dest.ReactionsSummary, opt => opt.MapFrom(src => src.Reactions
-                .GroupBy(r => r.Emoji)
-                .Select(g => new ActivityReactionSummaryDto
-                {
-                    Emoji = g.Key,
-                    Count = g.Count(),
-                    UserNames = g.Select(r => r.User != null && r.User.UserName != null ? r.User.UserName : "").Where(u => !string.IsNullOrEmpty(u)).ToList()
-                })))
-            .ForMember(dest => dest.UserReaction, opt => opt.MapFrom((src, _, _, context) => 
-                context.Items.TryGetValue("CurrentUserId", out var item) ? src.Reactions.FirstOrDefault(r => r.UserId == (int)item)?.Emoji : null))
-            .ForMember(dest => dest.ReactionCounts, opt => opt.MapFrom(src => src.Reactions
-                .GroupBy(r => r.Emoji)
-                .ToDictionary(g => g.Key, g => g.Count())))
-            .ForMember(dest => dest.Comments, opt => opt.MapFrom(src => src.ActivityComments));
+        // Activity (Activity -> ActivityDto is projected directly in ActivityService)
         CreateMap<ActivityReaction, ActivityReactionDto>()
             .ForMember(dest => dest.UserName, opt => opt.MapFrom(src => src.User != null ? src.User.UserName : null));
         CreateMap<ActivityComment, ActivityCommentDto>()
@@ -97,10 +75,8 @@ public class AutoMapperProfile : Profile
             .ForMember(dest => dest.CommentsCount, opt => opt.MapFrom(src => src.ReviewComments.Count));
     }
 
-    private static GameStatus ParseGameStatus(string status)
-    {
-        return Enum.TryParse<GameStatus>(status, out var parsedStatus) ? parsedStatus : GameStatus.NotStarted;
-    }
+    private static GameStatus ParseGameStatus(string status) =>
+        GameRules.TryParseStatus(status, out var parsedStatus) ? parsedStatus : GameStatus.NotStarted;
 
     private static object? DeserializeNotificationData(string? data)
     {

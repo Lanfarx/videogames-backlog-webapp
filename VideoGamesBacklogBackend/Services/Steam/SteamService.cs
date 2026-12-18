@@ -1,34 +1,30 @@
-using Microsoft.Extensions.Options;
-using Microsoft.EntityFrameworkCore;
-using System.Collections.Concurrent;
 using System.Net;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using VideoGamesBacklogBackend.Common.Configuration;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using VideoGamesBacklogBackend.Common.Helpers;
 using VideoGamesBacklogBackend.DTOs.Games;
 using VideoGamesBacklogBackend.DTOs.Steam;
 using VideoGamesBacklogBackend.Entities;
 using VideoGamesBacklogBackend.Infrastructure.Data;
+using VideoGamesBacklogBackend.Interfaces.Activities;
 using VideoGamesBacklogBackend.Interfaces.Catalog;
 using VideoGamesBacklogBackend.Interfaces.Games;
 using VideoGamesBacklogBackend.Interfaces.Steam;
-using GameTitleMatcher = VideoGamesBacklogBackend.Common.Helpers.GameTitleMatcher;
+using VideoGamesBacklogBackend.Services.Games;
 
 namespace VideoGamesBacklogBackend.Services.Steam;
 
 public class SteamService(
-    HttpClient httpClient,
+    SteamClient steamClient,
+    SteamSyncCoordinator syncCoordinator,
     AppDbContext context,
-    IOptions<SteamSettings> steamSettings,
     IGameService gameService,
+    IActivityService activityService,
     ICatalogService catalogService,
+    IMemoryCache cache,
     ILogger<SteamService> logger)
     : ISteamService
 {
-    private static readonly ConcurrentDictionary<int, SemaphoreSlim> UserLocks = new();
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-    private static readonly Regex YearRegex = new(@"\b(19|20)\d{2}\b", RegexOptions.Compiled);
-
     // shortcut: massimo giochi arricchiti (Steam Store / RAWG) per sync, alzare se la sync resta veloce
     private const int MaxEnrichPerSync = 25;
     // shortcut: massimo giochi mai controllati per achievement a sync (1 chiamata ciascuno), alzare se la sync resta veloce
@@ -38,52 +34,38 @@ public class SteamService(
     private const int AbandonAfterDays = 30;
     private const int RecentlyPlayedDays = 14;
 
-    private readonly string _steamApiKey = steamSettings.Value.ApiKey;
+    public Task<List<SteamGame>> GetSteamGamesAsync(string steamId, CancellationToken cancellationToken = default) =>
+        steamClient.GetOwnedGamesAsync(steamId, cancellationToken);
 
-    public async Task<List<SteamGame>> GetSteamGamesAsync(string steamId, CancellationToken cancellationToken = default) =>
-        await CallSteamApiAsync<SteamGamesResponse, List<SteamGame>>(
-            "GetOwnedGames",
-            steamId,
-            "include_appinfo=1&include_played_free_games=0&include_free_sub=0",
-            r => r?.Response.Games ?? [], cancellationToken);
-
-    public async Task<List<RecentlyPlayedGame>> GetRecentlyPlayedGamesAsync(string steamId, CancellationToken cancellationToken = default) =>
-        await CallSteamApiAsync<RecentlyPlayedGamesResponse, List<RecentlyPlayedGame>>(
-            "GetRecentlyPlayedGames",
-            steamId,
-            "count=0",
-            r => r?.Response.Games ?? [], cancellationToken);
+    public Task<List<RecentlyPlayedGame>> GetRecentlyPlayedGamesAsync(string steamId, CancellationToken cancellationToken = default) =>
+        steamClient.GetRecentlyPlayedGamesAsync(steamId, cancellationToken);
 
     /// <summary>
     /// Aggiorna ore, ultima sessione, stato e achievement dei giochi Steam già in libreria. Non aggiunge giochi:
     /// quelli nuovi passano dalla lista "Da importare".
     /// </summary>
-    public async Task<SteamSyncResponse> SyncSteamGamesAsync(int userId, CancellationToken cancellationToken = default)
-    {
-        var userLock = UserLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
-        await userLock.WaitAsync(cancellationToken);
-        try
-        {
-            return await SyncSteamGamesCoreAsync(userId, cancellationToken);
-        }
-        finally
-        {
-            userLock.Release();
-        }
-    }
+    public Task<SteamSyncResponse> SyncSteamGamesAsync(int userId, CancellationToken cancellationToken = default) =>
+        syncCoordinator.RunWithUserLockAsync(userId, ct => SyncSteamGamesCoreAsync(userId, ct), cancellationToken);
 
     private async Task<SteamSyncResponse> SyncSteamGamesCoreAsync(int userId, CancellationToken cancellationToken)
     {
         var user = await GetUserWithSteamIdAsync(userId, cancellationToken);
-        var owned = await GetSteamGamesAsync(user.SteamId!, cancellationToken);
+        var ownedTask = steamClient.GetOwnedGamesAsync(user.SteamId!, cancellationToken);
         // I posseduti escludono i F2P: i giocati di recente coprono quelli già in libreria
-        var recent = await GetRecentlyPlayedGamesAsync(user.SteamId!, cancellationToken);
+        var recentTask = steamClient.GetRecentlyPlayedGamesAsync(user.SteamId!, cancellationToken);
+        await Task.WhenAll(ownedTask, recentTask);
+
+        var owned = ownedTask.Result;
+        var recent = recentTask.Result;
         var ownedIds = owned.Select(o => o.Appid).ToHashSet();
         var steamGames = owned.Concat(recent.Where(r => !ownedIds.Contains(r.Appid))).ToList();
         var byAppId = steamGames.ToDictionary(g => g.Appid);
-        var byExactTitle = steamGames.GroupBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var byExactTitle = steamGames.GroupBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         // La normalizzazione toglie "Remastered", "HD", ecc.: un titolo normalizzato condiviso da più giochi Steam non identifica nessuno
-        var byUniqueTitle = steamGames.GroupBy(g => GameTitleMatcher.GetFullyNormalizedTitle(g.Name)).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
+        var byUniqueTitle = steamGames.GroupBy(g => GameTitleMatcher.GetFullyNormalizedTitle(g.Name))
+            .Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => g.First());
 
         var library = await context.Games
             .Where(g => g.UserId == userId && g.Platform == "Steam")
@@ -93,7 +75,7 @@ public class SteamService(
         // Stato di partenza di ogni gioco: il riepilogo si calcola alla fine confrontandolo con lo stato finale.
         // Matched = trovato tra posseduti o recenti; gli altri (es. Family Sharing non recente) ricevono solo gli achievement
         var tracked = new List<(Game Game, int PreviousHours, GameStatus PreviousStatus, bool Played, bool Matched)>();
-        var hourUpdates = new List<(int GameId, int HoursPlayed)>();
+        var playtimeUpdates = new List<(Game Game, int NewHours, int PreviousHours, bool WasNotStarted)>();
 
         foreach (var game in library)
         {
@@ -111,7 +93,7 @@ public class SteamService(
             }
 
             var hours = ToHours(steamGame.PlaytimeForever);
-            var lastPlayed = ToDate(steamGame.RtimeLastPlayed);
+            var lastPlayed = SteamClient.ToDate(steamGame.RtimeLastPlayed);
             // Se un gioco prima privo di ore/sessione (es. non ancora acquistato o privato) ora è giocato, si ricontrollano gli achievement
             if (game.AchievementsTotal == 0 && ((game.HoursPlayed == 0 && hours > 0) || (game.LastPlayedAt == null && lastPlayed != null)))
             {
@@ -123,27 +105,35 @@ public class SteamService(
             game.SteamAppId = steamGame.Appid;
             // I giochi solo nei "giocati di recente" non hanno rtime: se le ore sono salite, la sessione è recente
             game.LastPlayedAt = lastPlayed ?? (played ? now : game.LastPlayedAt);
-            if (hours != game.HoursPlayed) hourUpdates.Add((game.Id, hours));
-        }
-
-        if (hourUpdates.Count > 0)
-        {
-            // Salva anche AppID e ultima sessione: stesso DbContext
-            await gameService.UpdateGamesPlaytimeBulkAsync(userId, hourUpdates, ActivitySource.Steam);
+            if (hours != game.HoursPlayed)
+            {
+                playtimeUpdates.Add(GameRules.ApplyPlaytimeChange(game, hours));
+            }
         }
 
         await FindMissingAppIdsAsync(library, cancellationToken);
-        var warning = await UpdateAchievementsAsync(user.SteamId!,
+        var warning = await UpdateAchievementsAsync(
+            user.SteamId!,
             tracked.Where(t => t.Game.SteamAppId != null).Select(t => (t.Game, t.Played, t.Matched)).ToList(),
             profileHasPublicGames: owned.Count > 0 || recent.Count > 0,
             cancellationToken);
-        var statusChanges = tracked
-            .Select(t => (t.Game, Next: NextStatus(t.Game, t.Played, now), t.Matched))
+
+        var today = DateOnly.FromDateTime(now);
+        var statusChanges = new List<(Game Game, GameStatus NewStatus, string PreviousStatus)>();
+        foreach (var (game, _, _, played, matched) in tracked)
+        {
+            var next = NextStatus(game, played, now);
             // Dei giochi non trovati Steam non dice né ore né ultima sessione: per loro vale solo il Platino
-            .Where(c => c.Next != null && c.Next != c.Game.Status && (c.Matched || c.Next == GameStatus.Platinum))
-            .GroupBy(c => c.Next!.Value);
-        foreach (var group in statusChanges) // al più uno per stato: un salvataggio ciascuno, non uno per gioco
-            await gameService.UpdateGamesStatusBulkAsync(userId, [.. group.Select(c => c.Game.Id)], group.Key.ToString(), ActivitySource.Steam);
+            if (next is not { } nextStatus || nextStatus == game.Status || (!matched && nextStatus != GameStatus.Platinum))
+                continue;
+
+            var (changed, previousStatus) = GameRules.ApplyStatusTransition(game, nextStatus, today);
+            if (changed)
+                statusChanges.Add((game, nextStatus, previousStatus.ToString()));
+        }
+
+        await activityService.CreatePlaytimeBulkActivityAsync(playtimeUpdates, userId, ActivitySource.Steam);
+        await activityService.CreateStatusChangeBulkActivityAsync(statusChanges, userId, ActivitySource.Steam);
 
         var updatedGames = tracked
             .Where(t => t.Game.HoursPlayed != t.PreviousHours || t.Game.Status != t.PreviousStatus)
@@ -164,10 +154,15 @@ public class SteamService(
         user.LastSteamSyncAt = now;
         await context.SaveChangesAsync(cancellationToken);
 
-        var pendingCount = (await BuildCandidatesAsync(owned, userId, false, cancellationToken))
+        if (updatedGames.Count > 0 || enrichedCount > 0)
+        {
+            cache.Remove(GameRules.UserStatsCacheKey(userId));
+        }
+
+        var pendingCount = (await BuildCandidatesAsync(owned, userId, user.ExcludedSteamAppIds, false, cancellationToken))
             .Count(c => c.LastPlayedAt >= now.AddDays(-RecentlyPlayedDays));
 
-        var message = $"{hourUpdates.Count} giochi aggiornati con le ore di Steam";
+        var message = $"{playtimeUpdates.Count} giochi aggiornati con le ore di Steam";
         if (statusChangesCount > 0) message += $", {statusChangesCount} cambi di stato";
         if (enrichedCount > 0) message += $", dati mancanti completati per {enrichedCount} giochi";
 
@@ -184,8 +179,8 @@ public class SteamService(
     public async Task<List<SteamCandidateDto>> GetCandidatesAsync(int userId, bool ignored, CancellationToken cancellationToken = default)
     {
         var user = await GetUserWithSteamIdAsync(userId, cancellationToken);
-        var owned = await GetSteamGamesAsync(user.SteamId!, cancellationToken);
-        return await BuildCandidatesAsync(owned, userId, ignored, cancellationToken);
+        var owned = await steamClient.GetOwnedGamesAsync(user.SteamId!, cancellationToken);
+        return await BuildCandidatesAsync(owned, userId, user.ExcludedSteamAppIds, ignored, cancellationToken);
     }
 
     public async Task<int> ImportGamesAsync(int userId, List<SteamImportItem> items, CancellationToken cancellationToken = default)
@@ -208,7 +203,7 @@ public class SteamService(
                     CoverImage = c.CoverImage,
                     HoursPlayed = c.HoursPlayed,
                     LastPlayedAt = c.LastPlayedAt,
-                    Status = Enum.TryParse<GameStatus>(i.Status, out var status) && Enum.IsDefined(status) ? status.ToString() : c.SuggestedStatus,
+                    Status = GameRules.TryParseStatus(i.Status, out var status) ? status.ToString() : c.SuggestedStatus,
                     Price = i.Price,
                     PurchaseDate = i.PurchaseDate
                 };
@@ -227,27 +222,41 @@ public class SteamService(
         await context.SaveChangesAsync(cancellationToken);
     }
 
-    // Posseduti meno libreria (per AppID o titolo, come la deduplica di AddGamesBulkAsync), separati tra ignorati e no
-    private async Task<List<SteamCandidateDto>> BuildCandidatesAsync(List<SteamGame> owned, int userId, bool ignored, CancellationToken cancellationToken)
+    private async Task<List<SteamCandidateDto>> BuildCandidatesAsync(
+        List<SteamGame> owned,
+        int userId,
+        IReadOnlyCollection<int> excludedAppIds,
+        bool ignored,
+        CancellationToken cancellationToken)
     {
         var library = await context.Games
+            .AsNoTracking()
             .Where(g => g.UserId == userId)
             .Select(g => new { g.SteamAppId, g.NormalizedTitle })
             .ToListAsync(cancellationToken);
-        var appIds = library.Select(g => g.SteamAppId).ToHashSet();
+
+        var appIds = library.Where(g => g.SteamAppId != null).Select(g => g.SteamAppId!.Value).ToHashSet();
         // Per titolo solo i giochi senza AppID: altrimenti Oblivion Remastered in libreria nasconderebbe Oblivion
         var titles = library.Where(g => g.SteamAppId == null).Select(g => g.NormalizedTitle).ToHashSet();
-        var excluded = (await context.Users.Where(u => u.Id == userId).Select(u => u.ExcludedSteamAppIds).FirstAsync(cancellationToken)).ToHashSet();
-        var now = DateTime.UtcNow;
 
-        return owned
-            .Where(s => excluded.Contains(s.Appid) == ignored
-                        && !appIds.Contains(s.Appid)
-                        && !titles.Contains(GameTitleMatcher.GetFullyNormalizedTitle(s.Name)))
+        return BuildCandidates(owned, appIds, titles, excludedAppIds.ToHashSet(), ignored, DateTime.UtcNow);
+    }
+
+    internal static List<SteamCandidateDto> BuildCandidates(
+        List<SteamGame> owned,
+        IReadOnlySet<int> existingAppIds,
+        IReadOnlySet<string> existingManualTitles,
+        IReadOnlySet<int> excludedAppIds,
+        bool ignored,
+        DateTime now) =>
+        owned
+            .Where(s => excludedAppIds.Contains(s.Appid) == ignored
+                        && !existingAppIds.Contains(s.Appid)
+                        && !existingManualTitles.Contains(GameTitleMatcher.GetFullyNormalizedTitle(s.Name)))
             .Select(s =>
             {
                 var hours = ToHours(s.PlaytimeForever);
-                var lastPlayed = ToDate(s.RtimeLastPlayed);
+                var lastPlayed = SteamClient.ToDate(s.RtimeLastPlayed);
                 return new SteamCandidateDto
                 {
                     AppId = s.Appid,
@@ -263,7 +272,6 @@ public class SteamService(
             .OrderByDescending(c => c.LastPlayedAt)
             .ThenBy(c => c.Name)
             .ToList();
-    }
 
     /// <summary>
     /// Regole di stato automatiche dei giochi Steam: Platino al 100% degli achievement ha la precedenza,
@@ -305,56 +313,42 @@ public class SteamService(
 
         foreach (var (game, _, matched) in toCheck)
         {
-            var url = $"https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?key={_steamApiKey}&steamid={steamId}&appid={game.SteamAppId}";
-            using var response = await httpClient.GetAsync(url, cancellationToken);
-            if (response.StatusCode == HttpStatusCode.BadRequest)
+            var result = await steamClient.GetPlayerAchievementsAsync(steamId, game.SteamAppId!.Value, cancellationToken);
+            switch (result)
             {
-                // "Requested app has no stats": il gioco non ha achievement, non si richiede più
-                game.AchievementsUnlocked = game.AchievementsTotal = 0;
-                succeededCount++;
-                continue;
-            }
-
-            if (response.StatusCode == HttpStatusCode.Forbidden)
-            {
-                var body = await response.Content.ReadAsStringAsync(cancellationToken);
-                if (!IsSteamPrivacyError(body))
-                {
-                    logger.LogWarning("Steam achievements 403 non di privacy per {Title} (AppId {AppId}): {Body}", game.Title, game.SteamAppId, body);
-                    return "Achievement non letti (Steam ha risposto 403), si riprova alla prossima sincronizzazione";
-                }
-
-                // Se GetOwnedGames e GetRecentlyPlayedGames sono entrambi vuoti e nessun altro gioco è leggibile, è davvero il profilo privato
-                if (!profileHasPublicGames && succeededCount == 0)
-                    return "Achievement non letti: rendi pubblici i dettagli di gioco del profilo Steam";
-
-                // Profilo pubblico: 403 su singolo gioco (non posseduto, marcato privato su Steam, Family Sharing o app ristretta)
-                logger.LogDebug("Steam achievements 403 per gioco singolo: {Title} (AppId {AppId}, Matched={Matched})", game.Title, game.SteamAppId, matched);
-                if (!matched)
-                {
+                case SteamClient.AchievementFetchResult.NoStats:
+                    // "Requested app has no stats": il gioco non ha achievement, non si richiede più
                     game.AchievementsUnlocked = game.AchievementsTotal = 0;
-                    continue;
-                }
+                    succeededCount++;
+                    break;
 
-                forbiddenMatchedGames.Add(game);
-                continue;
+                case SteamClient.AchievementFetchResult.PrivacyForbidden:
+                    // Se GetOwnedGames e GetRecentlyPlayedGames sono entrambi vuoti e nessun altro gioco è leggibile, è davvero il profilo privato
+                    if (!profileHasPublicGames && succeededCount == 0)
+                        return "Achievement non letti: rendi pubblici i dettagli di gioco del profilo Steam";
+
+                    // Profilo pubblico: 403 su singolo gioco (non posseduto, marcato privato su Steam, Family Sharing o app ristretta)
+                    logger.LogDebug("Steam achievements 403 per gioco singolo: {Title} (AppId {AppId}, Matched={Matched})", game.Title, game.SteamAppId, matched);
+                    if (!matched)
+                        game.AchievementsUnlocked = game.AchievementsTotal = 0;
+                    else
+                        forbiddenMatchedGames.Add(game);
+                    break;
+
+                case SteamClient.AchievementFetchResult.HttpError err:
+                    return err.StatusCode == HttpStatusCode.Forbidden
+                        ? "Achievement non letti (Steam ha risposto 403), si riprova alla prossima sincronizzazione"
+                        : $"Achievement non letti (Steam ha risposto {(int)err.StatusCode}), si riprova alla prossima sincronizzazione";
+
+                case SteamClient.AchievementFetchResult.Ok ok:
+                    game.AchievementsTotal = ok.Total;
+                    game.AchievementsUnlocked = ok.Unlocked;
+                    succeededCount++;
+                    // Platino: la data è quella dell'ultimo sblocco, non quella della sync (il cambio di stato la conserva)
+                    if (ok.Total > 0 && ok.Unlocked == ok.Total && ok.LastUnlockUtc is DateTime lastUnlock)
+                        game.PlatinumDate ??= DateOnly.FromDateTime(lastUnlock);
+                    break;
             }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return $"Achievement non letti (Steam ha risposto {(int)response.StatusCode}), si riprova alla prossima sincronizzazione";
-            }
-
-            var stats = JsonSerializer.Deserialize<PlayerAchievementsResponse>(
-                await response.Content.ReadAsStringAsync(cancellationToken), JsonOptions);
-            var achievements = stats?.Playerstats.Achievements ?? [];
-            game.AchievementsTotal = achievements.Count;
-            game.AchievementsUnlocked = achievements.Count(a => a.Achieved == 1);
-            succeededCount++;
-            // Platino: la data è quella dell'ultimo sblocco, non quella della sync (il cambio di stato la conserva)
-            if (game.AchievementsTotal > 0 && game.AchievementsUnlocked == game.AchievementsTotal
-                && ToDate(achievements.Max(a => a.Unlocktime)) is DateTime lastUnlock)
-                game.PlatinumDate ??= DateOnly.FromDateTime(lastUnlock);
         }
 
         if (forbiddenMatchedGames.Count > 0)
@@ -373,20 +367,6 @@ public class SteamService(
         return null;
     }
 
-    private static bool IsSteamPrivacyError(string body)
-    {
-        if (string.IsNullOrWhiteSpace(body)) return false;
-        try
-        {
-            var parsed = JsonSerializer.Deserialize<PlayerAchievementsResponse>(body, JsonOptions);
-            return !string.IsNullOrEmpty(parsed?.Playerstats?.Error);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
-
     /// <summary>
     /// AppID dei giochi Steam in libreria che la sync non trova (es. Family Sharing non giocati di recente), cercati per
     /// titolo esatto sullo store, così se ne leggono gli achievement.
@@ -395,18 +375,10 @@ public class SteamService(
     {
         foreach (var game in games.Where(g => g.SteamAppId == null && g.AchievementsTotal == null).Take(MaxAppIdLookupsPerSync))
         {
-            // shortcut: storesearch è l'endpoint della ricerca dello store, non documentato; se smette di funzionare resta il gioco senza AppID
-            var url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(game.Title)}&l=english&cc=US";
-            using var response = await httpClient.GetAsync(url, cancellationToken);
-            if (!response.IsSuccessStatusCode) return; // si riprova alla prossima sync
+            var (appId, failed) = await steamClient.FindStoreAppIdAsync(game.Title, game.NormalizedTitle, cancellationToken);
+            if (failed) return; // si riprova alla prossima sync
 
-            var search = JsonSerializer.Deserialize<StoreSearchResponse>(await response.Content.ReadAsStringAsync(cancellationToken), JsonOptions);
-            var items = search?.Items ?? [];
-            // Titolo esatto, altrimenti il normalizzato solo se non è ambiguo (stessa regola dell'abbinamento della sync)
-            var sameNormalized = items.Where(i => GameTitleMatcher.GetFullyNormalizedTitle(i.Name) == game.NormalizedTitle).ToList();
-            var match = items.FirstOrDefault(i => string.Equals(i.Name, game.Title, StringComparison.OrdinalIgnoreCase))
-                ?? (sameNormalized.Count == 1 ? sameNormalized[0] : null);
-            if (match != null) game.SteamAppId = match.Id;
+            if (appId is int matchedId) game.SteamAppId = matchedId;
             // Nessuna corrispondenza sicura: come un gioco senza achievement, non si ritenta a ogni sync
             else game.AchievementsUnlocked = game.AchievementsTotal = 0;
         }
@@ -422,22 +394,11 @@ public class SteamService(
 
     private static int ToHours(int minutes) => (int)Math.Round(minutes / 60.0);
 
-    private static DateTime? ToDate(long unixSeconds) =>
-        unixSeconds > 0 ? DateTimeOffset.FromUnixTimeSeconds(unixSeconds).UtcDateTime : null;
-
-    private sealed record SteamStoreMetadata(
-        string? Developer,
-        string? Publisher,
-        string? CoverImage,
-        int? ReleaseYear,
-        string[] Genres,
-        int? Metacritic);
-
     private static bool IsMissingText(string? value) =>
-        string.IsNullOrWhiteSpace(value) || value == "Sconosciuto";
+        string.IsNullOrWhiteSpace(value) || value == GameRules.UnknownMetadata;
 
     private static bool IsMissingCover(string? value) =>
-        string.IsNullOrWhiteSpace(value) || value.StartsWith("/placeholder.svg", StringComparison.OrdinalIgnoreCase);
+        string.IsNullOrWhiteSpace(value) || value.StartsWith(GameRules.PlaceholderCover, StringComparison.OrdinalIgnoreCase);
 
     private static bool ApplyMetadata(
         Game game,
@@ -484,82 +445,6 @@ public class SteamService(
         return changed;
     }
 
-    private async Task<(SteamStoreMetadata? Metadata, bool RateLimited)> FetchSteamStoreMetadataAsync(
-        int appId,
-        CancellationToken cancellationToken)
-    {
-        var url = $"https://store.steampowered.com/api/appdetails?appids={appId}&l=english";
-        try
-        {
-            using var response = await httpClient.GetAsync(url, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                var rateLimited = response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
-                return (null, rateLimited);
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-            if (!doc.RootElement.TryGetProperty(appId.ToString(), out var appNode)
-                || !appNode.TryGetProperty("success", out var successProp)
-                || successProp.ValueKind != JsonValueKind.True
-                || !appNode.TryGetProperty("data", out var dataNode)
-                || dataNode.ValueKind != JsonValueKind.Object)
-            {
-                return (null, false);
-            }
-
-            string? developer = dataNode.TryGetProperty("developers", out var devs) && devs.ValueKind == JsonValueKind.Array && devs.GetArrayLength() > 0
-                ? devs[0].GetString()
-                : null;
-            string? publisher = dataNode.TryGetProperty("publishers", out var pubs) && pubs.ValueKind == JsonValueKind.Array && pubs.GetArrayLength() > 0
-                ? pubs[0].GetString()
-                : null;
-            string? coverImage = dataNode.TryGetProperty("header_image", out var header) ? header.GetString() : null;
-
-            int? releaseYear = null;
-            if (dataNode.TryGetProperty("release_date", out var relNode)
-                && relNode.TryGetProperty("date", out var dateProp)
-                && dateProp.GetString() is string dateText
-                && YearRegex.Match(dateText) is { Success: true } match
-                && int.TryParse(match.Value, out var parsedYear))
-            {
-                releaseYear = parsedYear;
-            }
-
-            var genres = new List<string>();
-            if (dataNode.TryGetProperty("genres", out var genresNode) && genresNode.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var g in genresNode.EnumerateArray())
-                {
-                    if (g.TryGetProperty("description", out var descProp) && !string.IsNullOrWhiteSpace(descProp.GetString()))
-                        genres.Add(descProp.GetString()!.Trim());
-                }
-            }
-
-            int? metacritic = null;
-            if (dataNode.TryGetProperty("metacritic", out var metaNode)
-                && metaNode.TryGetProperty("score", out var scoreProp)
-                && scoreProp.TryGetInt32(out var score) && score > 0)
-            {
-                metacritic = score;
-            }
-
-            return (new SteamStoreMetadata(
-                developer,
-                publisher,
-                coverImage,
-                releaseYear,
-                [.. genres.Distinct(StringComparer.OrdinalIgnoreCase)],
-                metacritic), false);
-        }
-        catch (Exception ex) when (ex is JsonException or HttpRequestException)
-        {
-            return (null, ex is HttpRequestException);
-        }
-    }
-
     /// <summary>
     /// Completa i metadati mancanti dei giochi Steam: usa prima lo Store Steam (appdetails tramite AppID esatto)
     /// e ripiega su RAWG solo con corrispondenza sicura per titolo.
@@ -568,7 +453,7 @@ public class SteamService(
     {
         var games = library
             .Where(g => string.IsNullOrEmpty(g.Developer) || (g.SteamAppId != null && (g.Genres.Length == 0 || g.ReleaseYear == 0)))
-            .OrderBy(g => g.Developer == "Sconosciuto" ? 1 : 0)
+            .OrderBy(g => g.Developer == GameRules.UnknownMetadata ? 1 : 0)
             .ThenBy(g => g.Id)
             .Take(MaxEnrichPerSync)
             .ToList();
@@ -582,7 +467,7 @@ public class SteamService(
 
             if (game.SteamAppId is int appId && !steamStoreRateLimited)
             {
-                var (meta, rateLimited) = await FetchSteamStoreMetadataAsync(appId, cancellationToken);
+                var (meta, rateLimited) = await steamClient.FetchStoreMetadataAsync(appId, cancellationToken);
                 if (rateLimited)
                 {
                     steamStoreRateLimited = true;
@@ -599,16 +484,15 @@ public class SteamService(
                 || game.ReleaseYear == 0
                 || game.Metacritic is null or 0;
 
-            if (stillNeedsData && game.Developer != "Sconosciuto")
+            if (stillNeedsData && game.Developer != GameRules.UnknownMetadata)
             {
                 var search = await catalogService.SearchGamesAsync(game.Title, cancellationToken);
-                var match = search.Results.FirstOrDefault(r => string.Equals(r.Title, game.Title, StringComparison.OrdinalIgnoreCase))
-                    ?? search.Results.FirstOrDefault(r => GameTitleMatcher.GetFullyNormalizedTitle(r.Title) == game.NormalizedTitle);
+                var match = GameTitleMatcher.FindBestMatch(search.Results, r => r.Title, game.Title, game.NormalizedTitle);
 
                 if (match == null)
                 {
                     // Non riprovare la ricerca RAWG a ogni sync: resta il pulsante manuale nella pagina del gioco
-                    if (string.IsNullOrEmpty(game.Developer)) game.Developer = "Sconosciuto";
+                    if (string.IsNullOrEmpty(game.Developer)) game.Developer = GameRules.UnknownMetadata;
                 }
                 else
                 {
@@ -624,24 +508,5 @@ public class SteamService(
         }
 
         return enriched;
-    }
-
-    /// <summary>
-    /// Costruisce l'URL e invoca la Steam API.
-    /// </summary>
-    private async Task<TResult> CallSteamApiAsync<TResponse, TResult>(
-        string method, string steamId, string extraParams, Func<TResponse?, TResult> extractor, CancellationToken cancellationToken)
-    {
-        var url = $"https://api.steampowered.com/IPlayerService/{method}/v1/?key={_steamApiKey}&steamid={steamId}&{extraParams}";
-        try
-        {
-            var response = await httpClient.GetStringAsync(url, cancellationToken);
-            return extractor(JsonSerializer.Deserialize<TResponse>(response, JsonOptions));
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
-        {
-            throw new InvalidOperationException(
-                "Steam API: troppe richieste. Riprova tra 5-10 minuti. Questo limite protegge i server Steam da sovraccarico.", ex);
-        }
     }
 }

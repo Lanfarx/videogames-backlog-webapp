@@ -1,16 +1,19 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Serialization;
 using VideoGamesBacklogBackend.Common.Configuration;
 using VideoGamesBacklogBackend.Entities;
 using VideoGamesBacklogBackend.Infrastructure.Data;
 using VideoGamesBacklogBackend.Infrastructure.Middleware;
+using VideoGamesBacklogBackend.Interfaces.Catalog;
 using VideoGamesBacklogBackend.Mappers;
+using VideoGamesBacklogBackend.Services.Catalog;
 using VideoGamesBacklogBackend.Services.Steam;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
@@ -140,7 +143,7 @@ builder.Services.AddSwaggerGen(c =>
 });
 
 // CONFIGURAZIONE DATABASE 
-builder.Services.AddDbContext<AppDbContext>(options =>
+builder.Services.AddDbContextPool<AppDbContext>(options =>
 {
     var connectionString = Environment.GetEnvironmentVariable("DATABASE_URL");
     if (string.IsNullOrEmpty(connectionString))
@@ -164,8 +167,6 @@ builder.Services.AddDbContext<AppDbContext>(options =>
         options.EnableSensitiveDataLogging();
         options.LogTo(Console.WriteLine, LogLevel.Information);
     }
-    
-    options.EnableServiceProviderCaching(false);
 });
 
 builder.Services.AddIdentity<User, IdentityRole<int>>()
@@ -182,14 +183,11 @@ builder.Services.Configure<IdentityOptions>(options =>
 
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("JwtSettings"));
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>() 
-                   ?? new JwtSettings 
-                   { 
-                       SecretKey = "hKJ8gQ2vP6nR9xM4L7wE1tY5uI8oP3qA6sD9fG2hJ5kN8mQ1wE4rT7yU0iO6pS3dF",
-                       Issuer = "VideoGamesBacklogAPI",
-                       Audience = "VideoGamesBacklogUsers",
-                       ExpiryMinutes = 10080
-                   };
+var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>();
+if (jwtSettings == null || string.IsNullOrWhiteSpace(jwtSettings.SecretKey))
+{
+    throw new InvalidOperationException("JwtSettings:SecretKey is required.");
+}
 
 builder.Services.AddAuthentication(options =>
 {
@@ -252,7 +250,7 @@ builder.Services.AddAutoMapper(cfg => cfg.AddProfile<AutoMapperProfile>());
 builder.Services.AddFluentValidationAutoValidation();
 builder.Services.AddValidatorsFromAssemblyContaining<Program>();
 var serviceInterfaces = typeof(Program).Assembly.GetTypes()
-    .Where(t => t.IsInterface && t.Name.EndsWith("Service") && t.Namespace != null && t.Namespace.StartsWith("VideoGamesBacklogBackend.Interfaces"));
+    .Where(t => t.IsInterface && t.Name.EndsWith("Service") && t != typeof(ICatalogService) && t.Namespace != null && t.Namespace.StartsWith("VideoGamesBacklogBackend.Interfaces"));
 
 foreach (var serviceInterface in serviceInterfaces)
 {
@@ -265,18 +263,18 @@ foreach (var serviceInterface in serviceInterfaces)
     }
 }
 builder.Services.AddSingleton<SteamSyncCoordinator>();
-builder.Services.AddHttpClient();
+builder.Services.AddHttpClient<SteamClient>(c => c.Timeout = TimeSpan.FromSeconds(20));
+builder.Services.AddHttpClient<ICatalogService, CatalogService>(c => c.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddMemoryCache();
 
-builder.Services.ConfigureHttpJsonOptions(options =>
+builder.Services.AddResponseCompression(options =>
 {
-    options.SerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
 });
-
-builder.Services.Configure<JsonOptions>(options =>
-{
-    options.SerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
-});
+builder.Services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
 
 var app = builder.Build();
 
@@ -285,6 +283,7 @@ app.UseCors("AllowAll");
 
 // Aggiunta del Global Exception Handler Middleware
 app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
+app.UseResponseCompression();
 
 if (app.Environment.IsDevelopment())
 {

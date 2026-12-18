@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using VideoGamesBacklogBackend.Infrastructure.Data;
 using VideoGamesBacklogBackend.Interfaces.Steam;
@@ -9,7 +10,22 @@ public class SteamSyncCoordinator(
     IHostApplicationLifetime appLifetime,
     ILogger<SteamSyncCoordinator> logger)
 {
+    private readonly ConcurrentDictionary<int, SemaphoreSlim> _userLocks = new();
     private int _isRunning;
+
+    public async Task<T> RunWithUserLockAsync<T>(int userId, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
+    {
+        var userLock = _userLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await userLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await action(cancellationToken);
+        }
+        finally
+        {
+            userLock.Release();
+        }
+    }
 
     public bool TryStart()
     {

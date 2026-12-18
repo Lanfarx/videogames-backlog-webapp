@@ -11,6 +11,8 @@ public class GameConfiguration : IEntityTypeConfiguration<Game>
     {
         builder.OwnsOne(g => g.Review);
         builder.HasIndex(g => g.NormalizedTitle);
+        builder.HasIndex(g => new { g.UserId, g.SteamAppId });
+        builder.HasIndex(g => new { g.UserId, g.NormalizedTitle });
         builder.Property(g => g.CoverImage)
             .HasConversion(
                 v => ImageUrlHelper.EncodeImageUrl(v),

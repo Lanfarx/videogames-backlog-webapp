@@ -1,4 +1,3 @@
-using AutoMapper;
 using JetBrains.Annotations;
 using Microsoft.EntityFrameworkCore;
 using VideoGamesBacklogBackend.Common.DTOs.Pagination;
@@ -14,8 +13,7 @@ namespace VideoGamesBacklogBackend.Services.Activities;
 [UsedImplicitly]
 public class ActivityService(
     AppDbContext context,
-    IFriendshipService friendshipService,
-    IMapper mapper)
+    IFriendshipService friendshipService)
     : IActivityService
 {
     public async Task<PaginatedResult<ActivityDto>> GetActivitiesAsync(int userId, ActivityQueryParameters queryParams)
@@ -26,17 +24,11 @@ public class ActivityService(
 
     public async Task<ActivityDto?> GetActivityByIdAsync(int activityId, int userId)
     {
-        var activity = await context.Activities
-            .AsNoTracking()
-            .AsSplitQuery()
-            .Include(a => a.Game)
-            .Include(a => a.Reactions)
-            .ThenInclude(r => r.User)
-            .Include(a => a.ActivityComments)
-            .ThenInclude(c => c.Author)
-            .FirstOrDefaultAsync(a => a.Id == activityId && a.UserId == userId);
+        var projected = await GetProjectedQuery(
+                context.Activities.AsNoTracking().Where(a => a.Id == activityId && a.UserId == userId))
+            .FirstOrDefaultAsync();
 
-        return activity == null ? null : mapper.Map<ActivityDto>(activity, opt => opt.Items["CurrentUserId"] = userId);
+        return projected == null ? null : MapToDto(projected, userId);
     }
 
     public async Task<ActivityDto> CreateActivityAsync(int userId, CreateActivityDto createActivityDto)
@@ -50,19 +42,26 @@ public class ActivityService(
         var activity = AddActivity(game, userId, createActivityDto.Type, createActivityDto.AdditionalInfo, ActivitySource.Manual);
         await context.SaveChangesAsync();
 
-        return mapper.Map<ActivityDto>(activity, opt => opt.Items["CurrentUserId"] = userId);
+        return new ActivityDto
+        {
+            Id = activity.Id,
+            Type = activity.Type,
+            GameId = activity.GameId ?? game.Id,
+            Source = activity.Source,
+            HoursDelta = activity.HoursDelta,
+            GameTitle = activity.GameTitle,
+            Timestamp = activity.Timestamp,
+            AdditionalInfo = activity.AdditionalInfo,
+            GameImageUrl = game.CoverImage,
+            Reactions = [],
+            ReactionCounts = new Dictionary<string, int>()
+        };
     }
 
     public async Task<ActivityDto?> UpdateActivityAsync(int activityId, int userId,
         UpdateActivityDto updateActivityDto)
     {
         var activity = await context.Activities
-            .AsSplitQuery()
-            .Include(a => a.Game)
-            .Include(a => a.Reactions)
-            .ThenInclude(r => r.User)
-            .Include(a => a.ActivityComments)
-            .ThenInclude(c => c.Author)
             .FirstOrDefaultAsync(a => a.Id == activityId && a.UserId == userId);
 
         if (activity == null)
@@ -87,7 +86,7 @@ public class ActivityService(
 
         await context.SaveChangesAsync();
 
-        return mapper.Map<ActivityDto>(activity, opt => opt.Items["CurrentUserId"] = userId);
+        return await GetActivityByIdAsync(activityId, userId);
     }
 
     public async Task<bool> DeleteActivityAsync(int activityId, int userId)
@@ -127,7 +126,6 @@ public class ActivityService(
     {
         var query = context.Activities
             .AsNoTracking()
-            .Include(a => a.Game)
             .Where(a => a.UserId == userId);
 
         if (year.HasValue)
@@ -142,86 +140,61 @@ public class ActivityService(
         return stats;
     }
 
-    public async Task CreateStatusChangeActivityAsync(Game game, GameStatus newStatus, string previousStatus,
-        int userId, ActivitySource source = ActivitySource.Manual)
-    {
-        var activityType = ActivityType.Played;
-        string? additionalInfo = null;
+    public Task CreateStatusChangeActivityAsync(Game game, GameStatus newStatus, string previousStatus,
+        int userId, ActivitySource source = ActivitySource.Manual) =>
+        CreateStatusChangeBulkActivityAsync([(game, newStatus, previousStatus)], userId, source);
 
-        switch (newStatus)
+    public async Task CreateStatusChangeBulkActivityAsync(
+        List<(Game Game, GameStatus NewStatus, string PreviousStatus)> changes,
+        int userId,
+        ActivitySource source = ActivitySource.Manual)
+    {
+        var resolved = new List<(Game Game, ActivityType Type, string? AdditionalInfo)>();
+        foreach (var (game, newStatus, previousStatus) in changes)
         {
-            case GameStatus.Completed:
-                activityType = ActivityType.Completed;
-                break;
-            case GameStatus.Platinum:
-                activityType = ActivityType.Platinum;
-                break;
-            case GameStatus.Abandoned:
-                activityType = ActivityType.Abandoned;
-                break;
-            case GameStatus.InProgress:
-                if (previousStatus is "Abandoned" or "Completed" or "Platinum")
-                {
-                    activityType = ActivityType.Played;
-                    additionalInfo = "ripreso";
-                }
-                else
-                {
-                    return;
-                }
-                break;
-            default:
-                return; // Da iniziare non è un evento da diario
+            if (ResolveStatusActivity(newStatus, previousStatus) is { } info)
+                resolved.Add((game, info.Type, info.AdditionalInfo));
         }
 
-        var threshold = DateTime.UtcNow.AddHours(-2);
-        // Stesso testo: "ripreso" non si fonde con una sessione "Played" che porta le ore
-        var recentActivity = await context.Activities
-            .Where(a => a.GameId == game.Id && a.Type == activityType && a.AdditionalInfo == additionalInfo && a.UserId == userId && a.Timestamp >= threshold)
+        if (resolved.Count == 0) return;
+
+        var now = DateTime.UtcNow;
+        var threshold = now.AddHours(-2);
+        var gameIds = resolved.Select(r => r.Game.Id).Distinct().ToList();
+        var recentActivities = await context.Activities
+            .Where(a => a.UserId == userId && a.GameId != null && gameIds.Contains(a.GameId.Value) && a.Timestamp >= threshold)
             .OrderByDescending(a => a.Timestamp)
-            .FirstOrDefaultAsync();
+            .ToListAsync();
 
-        if (recentActivity != null)
+        foreach (var (game, activityType, additionalInfo) in resolved)
         {
-            recentActivity.Timestamp = DateTime.UtcNow;
-            return;
-        }
+            // Stesso testo: "ripreso" non si fonde con una sessione "Played" che porta le ore
+            var recentActivity = recentActivities.FirstOrDefault(a =>
+                a.GameId == game.Id && a.Type == activityType && a.AdditionalInfo == additionalInfo);
 
-        AddActivity(game, userId, activityType, additionalInfo, source);
-    }
-
-
-    public async Task CreatePlaytimeActivityAsync(Game game, int newHours, int previousHours, bool wasNotStarted,
-        int userId, ActivitySource source = ActivitySource.Manual)
-    {
-        var hoursDifference = newHours - previousHours;
-        var threshold = DateTime.UtcNow.AddHours(-2);
-        var recentActivity = await context.Activities
-            .Where(a => a.GameId == game.Id && a.Type == ActivityType.Played && a.HoursDelta != 0 && a.UserId == userId && a.Timestamp >= threshold)
-            .OrderByDescending(a => a.Timestamp)
-            .FirstOrDefaultAsync();
-
-        if (recentActivity != null)
-        {
-            var totalDifference = recentActivity.HoursDelta + hoursDifference;
-            
-            if (totalDifference == 0)
+            if (recentActivity != null)
             {
-                context.Activities.Remove(recentActivity);
-                return;
+                recentActivity.Timestamp = now;
+                continue;
             }
 
-            var wasInitiated = (recentActivity.AdditionalInfo ?? "").Contains("iniziato");
-            recentActivity.AdditionalInfo = FormatPlaytimeDelta(totalDifference, wasInitiated);
-            recentActivity.HoursDelta = totalDifference;
-            recentActivity.Timestamp = DateTime.UtcNow;
-            return;
+            recentActivities.Add(AddActivity(game, userId, activityType, additionalInfo, source));
         }
-
-        if (hoursDifference == 0) return;
-
-        AddActivity(game, userId, ActivityType.Played, FormatPlaytimeDelta(hoursDifference, wasNotStarted), source, hoursDifference);
     }
+
+    private static (ActivityType Type, string? AdditionalInfo)? ResolveStatusActivity(GameStatus newStatus, string previousStatus) =>
+        newStatus switch
+        {
+            GameStatus.Completed => (ActivityType.Completed, null),
+            GameStatus.Platinum => (ActivityType.Platinum, null),
+            GameStatus.Abandoned => (ActivityType.Abandoned, null),
+            GameStatus.InProgress when previousStatus is "Abandoned" or "Completed" or "Platinum" => (ActivityType.Played, "ripreso"),
+            _ => null // Da iniziare (e Inizio normale) non generano eventi di stato
+        };
+
+    public Task CreatePlaytimeActivityAsync(Game game, int newHours, int previousHours, bool wasNotStarted,
+        int userId, ActivitySource source = ActivitySource.Manual) =>
+        CreatePlaytimeBulkActivityAsync([(game, newHours, previousHours, wasNotStarted)], userId, source);
 
     private static string FormatPlaytimeDelta(int delta, bool wasInitiated)
     {
@@ -510,15 +483,52 @@ public class ActivityService(
             title: $"{games.Count} nuovi giochi aggiunti");
     }
 
-    public async Task CreatePlaytimeBulkActivityAsync(List<(Game Game, int NewHours, int PreviousHours, bool WasNotStarted)> updates, int userId, ActivitySource source = ActivitySource.Manual)
+    public async Task CreatePlaytimeBulkActivityAsync(
+        List<(Game Game, int NewHours, int PreviousHours, bool WasNotStarted)> updates,
+        int userId,
+        ActivitySource source = ActivitySource.Manual)
     {
         if (updates.Count == 0) return;
 
-        // Crea attività individuali per ciascun gioco aggiornato,
-        // così da mostrare il titolo reale, la copertina e il link corretto alla pagina della libreria
-        foreach (var u in updates)
+        var now = DateTime.UtcNow;
+        var threshold = now.AddHours(-2);
+        var gameIds = updates.Select(u => u.Game.Id).Distinct().ToList();
+        var recentActivities = await context.Activities
+            .Where(a => a.UserId == userId && a.GameId != null && gameIds.Contains(a.GameId.Value) && a.Type == ActivityType.Played && a.HoursDelta != 0 && a.Timestamp >= threshold)
+            .OrderByDescending(a => a.Timestamp)
+            .ToListAsync();
+
+        foreach (var (game, newHours, previousHours, wasNotStarted) in updates)
         {
-            await CreatePlaytimeActivityAsync(u.Game, u.NewHours, u.PreviousHours, u.WasNotStarted, userId, source);
+            var hoursDifference = newHours - previousHours;
+            var recentActivity = recentActivities.FirstOrDefault(a => a.GameId == game.Id);
+
+            if (recentActivity != null)
+            {
+                var totalDifference = recentActivity.HoursDelta + hoursDifference;
+                if (totalDifference == 0)
+                {
+                    context.Activities.Remove(recentActivity);
+                    recentActivities.Remove(recentActivity);
+                    continue;
+                }
+
+                var wasInitiated = (recentActivity.AdditionalInfo ?? "").Contains("iniziato");
+                recentActivity.AdditionalInfo = FormatPlaytimeDelta(totalDifference, wasInitiated);
+                recentActivity.HoursDelta = totalDifference;
+                recentActivity.Timestamp = now;
+                continue;
+            }
+
+            if (hoursDifference == 0) continue;
+
+            recentActivities.Add(AddActivity(
+                game,
+                userId,
+                ActivityType.Played,
+                FormatPlaytimeDelta(hoursDifference, wasNotStarted),
+                source,
+                hoursDifference));
         }
     }
     // Unico punto di creazione: l'attività porta con sé utente e titolo, così sopravvive all'eliminazione del gioco.

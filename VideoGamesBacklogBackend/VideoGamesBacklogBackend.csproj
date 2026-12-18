@@ -26,4 +26,8 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="8.1.2" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="VideoGamesBacklogBackend.Tests" />
+  </ItemGroup>
+
 </Project>

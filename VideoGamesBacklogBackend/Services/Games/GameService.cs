@@ -21,8 +21,7 @@ public class GameService(
     IActivityService activityService,
     IFriendshipService friendshipService,
     IMapper mapper,
-    IMemoryCache cache,
-    ILogger<GameService> logger)
+    IMemoryCache cache)
     : IGameService
 {
     public async Task<List<GameDto>> GetAllGamesAsync(int userId)
@@ -104,8 +103,7 @@ public class GameService(
     public async Task<GameDto> AddGameAsync(int userId, CreateGameDto gameDto)
     {
         var game = mapper.Map<Game>(gameDto);
-        game.UserId = userId;
-        game.NormalizedTitle = GameTitleMatcher.GetFullyNormalizedTitle(game.Title);
+        PrepareNewGame(game, userId);
 
         // Stessa deduplica di AddGamesBulkAsync: per titolo solo contro i giochi senza AppID (Oblivion vs Oblivion Remastered)
         var userGames = dbContext.Games.Where(g => g.UserId == userId);
@@ -113,22 +111,6 @@ public class GameService(
             ? await userGames.AnyAsync(g => g.SteamAppId == appId)
             : await userGames.AnyAsync(g => g.SteamAppId == null && g.NormalizedTitle == game.NormalizedTitle);
         if (exists) throw new InvalidOperationException("Hai già questo gioco nel tuo backlog.");
-
-        if (gameDto.Review != null)
-        {
-            game.Review = new GameReview
-            {
-                Text = gameDto.Review.Text,
-                Gameplay = gameDto.Review.Gameplay,
-                Graphics = gameDto.Review.Graphics,
-                Story = gameDto.Review.Story,
-                Sound = gameDto.Review.Sound,
-                Date = gameDto.Review.Date,
-                IsPublic = gameDto.Review.IsPublic
-            };
-        }
-
-        SetInitialGameStatusAndDates(game);
 
         dbContext.Games.Add(game);
         activityService.CreateAddGameActivity(game, userId);
@@ -215,38 +197,12 @@ public class GameService(
 
     private async Task StatusChangeFunctionAsync(string status, Game game, int userId, ActivitySource source = ActivitySource.Manual)
     {
-        var previousStatus = game.Status.ToString();
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (!GameRules.TryParseStatus(status, out var newStatus))
+            return;
 
-        // Lo stesso stato non è un cambio: riscriverebbe le date di completamento e duplicherebbe l'attività
-        if (Enum.TryParse<GameStatus>(status, out var newStatus) && newStatus != game.Status)
-        {
-            game.Status = newStatus;
-
-            switch (newStatus)
-            {
-                case GameStatus.Completed:
-                    game.CompletionDate = today;
-                    game.PlatinumDate = null;
-                    break;
-                case GameStatus.Platinum:
-                    game.PlatinumDate ??= today; // già impostata solo dalla sync Steam (ultimo achievement) o dall'utente nella stessa modifica
-                    game.CompletionDate ??= game.PlatinumDate;
-                    break;
-                case GameStatus.NotStarted:
-                case GameStatus.InProgress:
-                case GameStatus.Abandoned:
-                default:
-                    if (previousStatus is "Completed" or "Platinum")
-                    {
-                        game.CompletionDate = null;
-                        game.PlatinumDate = null;
-                    }
-                    break;
-            }
-
-            await activityService.CreateStatusChangeActivityAsync(game, newStatus, previousStatus, userId, source);
-        }
+        var (changed, previousStatus) = GameRules.ApplyStatusTransition(game, newStatus, DateOnly.FromDateTime(DateTime.UtcNow));
+        if (changed)
+            await activityService.CreateStatusChangeActivityAsync(game, newStatus, previousStatus.ToString(), userId, source);
     }
 
     public async Task<GameDto?> UpdateGamePlaytimeAsync(int userId, int gameId, int hoursPlayed)
@@ -261,7 +217,7 @@ public class GameService(
 
     private async Task PlaytimeChangeFunctionAsync(int hoursPlayed, Game game, int userId)
     {
-        var (_, _, previousHours, wasNotStarted) = ApplyPlaytimeChange(game, hoursPlayed);
+        var (_, _, previousHours, wasNotStarted) = GameRules.ApplyPlaytimeChange(game, hoursPlayed);
         // Ore inserite a mano: l'ultima sessione è adesso (con Steam la imposta la sync)
         if (hoursPlayed > previousHours) game.LastPlayedAt = DateTime.UtcNow;
 
@@ -303,7 +259,7 @@ public class GameService(
 
     public async Task<List<GameDto>> UpdateGamesStatusBulkAsync(int userId, List<int> gameIds, string status, ActivitySource source = ActivitySource.Manual)
     {
-        if (!Enum.TryParse<GameStatus>(status, out var newStatus) || !Enum.IsDefined(newStatus))
+        if (!GameRules.TryParseStatus(status, out var newStatus))
             throw new ArgumentException("Stato non valido.");
 
         // Chi ha già lo stato richiesto non cambia: non si carica nemmeno
@@ -311,9 +267,16 @@ public class GameService(
             .Where(g => g.UserId == userId && gameIds.Contains(g.Id) && g.Status != newStatus)
             .ToListAsync();
 
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var statusChanges = new List<(Game Game, GameStatus NewStatus, string PreviousStatus)>();
         foreach (var game in games)
-            await StatusChangeFunctionAsync(status, game, userId, source);
+        {
+            var (changed, previousStatus) = GameRules.ApplyStatusTransition(game, newStatus, today);
+            if (changed)
+                statusChanges.Add((game, newStatus, previousStatus.ToString()));
+        }
 
+        await activityService.CreateStatusChangeBulkActivityAsync(statusChanges, userId, source);
         await dbContext.SaveChangesAsync();
         InvalidateUserStatsCache(userId);
         return mapper.Map<List<GameDto>>(games);
@@ -339,24 +302,14 @@ public class GameService(
             Genres = g.Genres
         });
 
-        var paginatedGames = await projectedQuery.PaginateAsync(queryParams);
-
-        var items = paginatedGames.Items.ToList();
-
-        return new PaginatedResult<InProgressGameDto>
-        {
-            Items = items,
-            TotalItems = paginatedGames.TotalItems,
-            TotalPages = paginatedGames.TotalPages,
-            CurrentPage = paginatedGames.CurrentPage,
-            PageSize = paginatedGames.PageSize
-        };
+        return await projectedQuery.PaginateAsync(queryParams);
     }
 
 
 
     public async Task<int> DeleteAllGamesAsync(int userId)
     {
+        // Intentionally keeps ExcludedSteamAppIds untouched so "Delete all" acts as a clean reset/re-import.
         var count = await dbContext.Games.Where(g => g.UserId == userId).ExecuteDeleteAsync();
 
         if (count > 0)
@@ -394,14 +347,16 @@ public class GameService(
             .Where(g => g.UserId == userId)
             .Select(g => new { g.SteamAppId, g.NormalizedTitle })
             .ToListAsync();
-        var existingAppIds = existingGames.Select(g => g.SteamAppId).ToHashSet();
+        var existingAppIds = existingGames.Where(g => g.SteamAppId != null).Select(g => g.SteamAppId!.Value).ToHashSet();
         var existingTitles = existingGames.Where(g => g.SteamAppId == null).Select(g => g.NormalizedTitle).ToHashSet();
 
         // Con l'AppID si deduplica per AppID: il titolo normalizzato confonderebbe Oblivion e Oblivion Remastered
         var gamesToProcess = gamesDto
-            .Where(dto => dto.SteamAppId is int appId
-                ? !existingAppIds.Contains(appId)
-                : !existingTitles.Contains(GameTitleMatcher.GetFullyNormalizedTitle(dto.Title)))
+            .Where(dto => !GameTitleMatcher.IsDuplicate(
+                dto.SteamAppId,
+                GameTitleMatcher.GetFullyNormalizedTitle(dto.Title),
+                existingAppIds,
+                existingTitles))
             .GroupBy(dto => dto.SteamAppId?.ToString() ?? GameTitleMatcher.GetFullyNormalizedTitle(dto.Title))
             .Select(group => group.First())
             .ToList();
@@ -413,11 +368,8 @@ public class GameService(
 
         foreach (var game in games)
         {
-            game.UserId = userId;
-            game.NormalizedTitle = GameTitleMatcher.GetFullyNormalizedTitle(game.Title);
+            PrepareNewGame(game, userId);
             normalizedTitles.Add(game.NormalizedTitle);
-
-            SetInitialGameStatusAndDates(game);
         }
 
         dbContext.Games.AddRange(games);
@@ -432,54 +384,15 @@ public class GameService(
         return mapper.Map<List<GameDto>>(games);
     }
 
-    public async Task UpdateGamesPlaytimeBulkAsync(int userId, List<(int GameId, int HoursPlayed)> updates, ActivitySource source = ActivitySource.Manual)
+    private static void PrepareNewGame(Game game, int userId)
     {
-        var gameIds = updates.Select(u => u.GameId).ToList();
-        var games = await dbContext.Games.Where(g => g.UserId == userId && gameIds.Contains(g.Id)).ToListAsync();
-
-        var activityUpdates = new List<(Game Game, int NewHours, int PreviousHours, bool WasNotStarted)>();
-
-        foreach (var update in updates)
-        {
-            var game = games.FirstOrDefault(g => g.Id == update.GameId);
-            if (game == null) continue;
-
-            var result = ApplyPlaytimeChange(game, update.HoursPlayed);
-            activityUpdates.Add(result);
-        }
-
-        await activityService.CreatePlaytimeBulkActivityAsync(activityUpdates, userId, source);
-        await dbContext.SaveChangesAsync();
-        InvalidateUserStatsCache(userId);
-    }
-    private void SetInitialGameStatusAndDates(Game game)
-    {
-        if (game.HoursPlayed > 0 && game.Status == GameStatus.NotStarted)
-        {
-            game.Status = GameStatus.InProgress;
-        }
-
-        if (game.CompletionDate == DateOnly.MinValue) game.CompletionDate = null;
-        if (game.PlatinumDate == DateOnly.MinValue) game.PlatinumDate = null;
-    }
-
-    private (Game Game, int NewHours, int PreviousHours, bool WasNotStarted) ApplyPlaytimeChange(Game game, int hoursPlayed)
-    {
-        var previousHours = game.HoursPlayed;
-        var wasNotStarted = game.Status == GameStatus.NotStarted;
-
-        game.HoursPlayed = hoursPlayed;
-
-        if (wasNotStarted && hoursPlayed > 0)
-        {
-            game.Status = GameStatus.InProgress;
-        }
-
-        return (game, hoursPlayed, previousHours, wasNotStarted);
+        game.UserId = userId;
+        game.NormalizedTitle = GameTitleMatcher.GetFullyNormalizedTitle(game.Title);
+        GameRules.NormalizeInitialStatusAndDates(game);
     }
 
     private void InvalidateUserStatsCache(int userId)
     {
-        cache.Remove($"UserStats_{userId}");
+        cache.Remove(GameRules.UserStatsCacheKey(userId));
     }
 }

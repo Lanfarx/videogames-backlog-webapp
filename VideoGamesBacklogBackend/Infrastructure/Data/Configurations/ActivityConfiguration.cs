@@ -17,5 +17,9 @@ public class ActivityConfiguration : IEntityTypeConfiguration<Activity>
             .WithMany()
             .HasForeignKey(a => a.UserId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(a => new { a.UserId, a.Timestamp });
+        builder.HasIndex(a => new { a.UserId, a.Type, a.Timestamp });
+        builder.HasIndex(a => new { a.UserId, a.GameId, a.Timestamp });
     }
 }

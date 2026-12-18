@@ -13,7 +13,6 @@ public interface IGameService
     Task<GameDto> AddGameAsync(int userId, CreateGameDto gameDto);
     Task<List<GameDto>> AddGamesBulkAsync(int userId, List<CreateGameDto> gamesDto, ActivitySource source = ActivitySource.Manual);
     Task<GameDto?> UpdateGameAsync(int userId, int gameId, UpdateGameDto updateDto);
-    Task UpdateGamesPlaytimeBulkAsync(int userId, List<(int GameId, int HoursPlayed)> updates, ActivitySource source = ActivitySource.Manual);
     Task<GameDto?> UpdateGameStatusAsync(int userId, int gameId, string status);
     Task<GameDto?> UpdateGamePlaytimeAsync(int userId, int gameId, int hoursPlayed);
     Task<bool> DeleteGameAsync(int userId, int gameId);
