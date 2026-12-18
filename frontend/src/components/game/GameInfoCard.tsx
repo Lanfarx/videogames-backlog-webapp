@@ -4,11 +4,13 @@ import { Game } from '../../types/game';
 import RatingStars from '../ui/atoms/RatingStars';
 import StatusBadge from '../ui/atoms/StatusBadge';
 import PlaytimePopover from '../ui/PlaytimePopover';
+import SessionTimer from './SessionTimer';
 import EditGameInfoModal from './EditGameInfoModal';
 import { useGameById } from '../../store/hooks/gamesHooks';
-import { getGameRating } from '../../utils/gamesUtils';
+import { getGameRating, formatAchievements } from '../../utils/gamesUtils';
 import { formatPrice, formatPurchaseDate } from '../../utils/gameDisplayUtils';
 import { useRAWGUpdate } from '../../hooks/useRAWGUpdate';
+import { useToast } from '../../contexts/ToastContext';
 
 interface GameInfoCardProps {
   game: Game;
@@ -23,10 +25,12 @@ const GameInfoCard = ({ game, onEditInfo, onUpdatePlaytime }: GameInfoCardProps)
   const currentGame = useGameById(game.id) || game;
   const calculatedRating = currentGame.Rating ?? getGameRating(currentGame);
   const disPlayedHours = currentGame.HoursPlayed;
+  const achievements = formatAchievements(currentGame);
   
   const prevRatingRef = useRef(calculatedRating);
   
   const { isUpdating, updateFromRAWG, missingData } = useRAWGUpdate(currentGame, onEditInfo);
+  const { showToast } = useToast();
 
   useEffect(() => {
     prevRatingRef.current = calculatedRating;
@@ -40,10 +44,10 @@ const GameInfoCard = ({ game, onEditInfo, onUpdatePlaytime }: GameInfoCardProps)
     try {
       const success = await updateFromRAWG();
       if (!success) {
-        console.warn('Nessun dato aggiuntivo trovato su RAWG per questo gioco');
+        showToast('info', 'Nessun dato trovato', 'Nessuna corrispondenza affidabile trovata su RAWG per questo titolo.');
       }
-    } catch (error) {
-      // Error handled in hook
+    } catch {
+      showToast('error', 'Aggiornamento non riuscito', 'Impossibile recuperare i dati da RAWG.');
     }
   };
 
@@ -113,6 +117,7 @@ const GameInfoCard = ({ game, onEditInfo, onUpdatePlaytime }: GameInfoCardProps)
       <div className="flex justify-between items-center py-3 border-b border-border-color">
         <span className="font-secondary font-medium text-sm text-text-secondary">Tempo di gioco</span>
         <div className="flex items-center relative">
+          {onUpdatePlaytime && <span className="mr-3"><SessionTimer gameId={currentGame.id} hoursPlayed={disPlayedHours} /></span>}
           <span className="font-secondary font-semibold text-lg text-text-primary">
             {disPlayedHours} ore
           </span>
@@ -136,6 +141,13 @@ const GameInfoCard = ({ game, onEditInfo, onUpdatePlaytime }: GameInfoCardProps)
         </div>
       </div>
 
+
+      {achievements && (
+        <div className="flex justify-between items-center py-3 border-b border-border-color">
+          <span className="font-secondary font-medium text-sm text-text-secondary">Achievement Steam</span>
+          <span className="font-secondary text-base text-text-primary">{achievements}</span>
+        </div>
+      )}
 
       <div className="flex justify-between items-center py-3 border-b border-border-color">
         <span className="font-secondary font-medium text-sm text-text-secondary">

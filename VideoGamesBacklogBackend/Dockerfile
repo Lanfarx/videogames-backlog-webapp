@@ -1,9 +1,9 @@
-# Dockerfile per il Backend .NET 8 ottimizzato per Render
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS base
+# Dockerfile per il Backend .NET 10 ottimizzato per Render
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
 EXPOSE 8080
 
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 # Copia il file di progetto
@@ -15,7 +15,7 @@ COPY . .
 RUN dotnet build "VideoGamesBacklogBackend.csproj" -c Release -o /app/build
 
 FROM build AS publish
-RUN dotnet publish "VideoGamesBacklogBackend.csproj" -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "VideoGamesBacklogBackend.csproj" -c Release -o /app/publish --use-current-runtime --self-contained false /p:PublishReadyToRun=true /p:UseAppHost=false
 
 FROM base AS final
 WORKDIR /app

@@ -141,4 +141,38 @@ public static partial class GameTitleMatcher
 
         return noArticles.ToLowerInvariant();
     }
+
+    public static T? FindBestMatch<T>(
+        IEnumerable<T> candidates,
+        Func<T, string> titleSelector,
+        string targetTitle,
+        string targetNormalizedTitle)
+    {
+        T? normalizedMatch = default;
+        var normalizedMatchCount = 0;
+
+        foreach (var candidate in candidates)
+        {
+            var candidateTitle = titleSelector(candidate);
+            if (string.Equals(candidateTitle, targetTitle, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+
+            if (GetFullyNormalizedTitle(candidateTitle) == targetNormalizedTitle)
+            {
+                normalizedMatch = candidate;
+                normalizedMatchCount++;
+            }
+        }
+
+        return normalizedMatchCount == 1 ? normalizedMatch : default;
+    }
+
+    public static bool IsDuplicate(
+        int? steamAppId,
+        string normalizedTitle,
+        IReadOnlySet<int> existingAppIds,
+        IReadOnlySet<string> existingManualNormalizedTitles) =>
+        steamAppId is int id
+            ? existingAppIds.Contains(id)
+            : existingManualNormalizedTitles.Contains(normalizedTitle);
 }

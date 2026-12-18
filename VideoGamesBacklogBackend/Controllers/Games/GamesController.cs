@@ -12,7 +12,7 @@ namespace VideoGamesBacklogBackend.Controllers.Games;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class GamesController(IGameService gameService, IGameStatsService gameStatsService) : ControllerBase
+public class GamesController(IGameService gameService, IDashboardService dashboardService) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<List<GameDto>>> GetAll()
@@ -21,12 +21,8 @@ public class GamesController(IGameService gameService, IGameStatsService gameSta
         return Ok(games);
     }
 
-    [HttpGet("paginated")]
-    public async Task<ActionResult<PaginatedResult<GameDto>>> GetGamesPaginated([FromQuery] GameQueryParameters queryParams)
-    {
-        var result = await gameService.GetGamesPaginatedAsync(User.GetUserId(), queryParams);
-        return Ok(result);
-    }
+    [HttpGet("dashboard")]
+    public async Task<ActionResult<DashboardDto>> GetDashboard() => Ok(await dashboardService.GetDashboardAsync(User.GetUserId()));
 
     [HttpGet("{id:int}")]
     public async Task<ActionResult<GameDto>> GetById(int id)
@@ -88,20 +84,20 @@ public class GamesController(IGameService gameService, IGameStatsService gameSta
         return NoContent();
     }
 
+    [HttpPatch("bulk/status")]
+    public async Task<ActionResult<List<GameDto>>> UpdateStatusBulk([FromBody] BulkGamesStatusDto dto) =>
+        Ok(await gameService.UpdateGamesStatusBulkAsync(User.GetUserId(), dto.GameIds, dto.Status));
+
+    [HttpDelete("bulk")]
+    public async Task<IActionResult> DeleteBulk([FromBody] BulkGamesDto dto) =>
+        Ok(new { DeletedCount = await gameService.DeleteGamesBulkAsync(User.GetUserId(), dto.GameIds) });
+
     [HttpDelete("all")]
     public async Task<IActionResult> DeleteAll()
     {
         var deletedCount = await gameService.DeleteAllGamesAsync(User.GetUserId());
         return Ok(new { DeletedCount = deletedCount, Message = $"Eliminati {deletedCount} giochi" });
     } 
-
-    // Statistiche
-    [HttpGet("stats")]
-    public async Task<ActionResult<GameStatsDto>> GetStats()
-    {
-        var stats = await gameStatsService.GetGameStatsAsync(User.GetUserId());
-        return Ok(stats);
-    }
 
     // Giochi in corso paginati
     [HttpGet("in-progress")]

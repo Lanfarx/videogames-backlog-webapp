@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using VideoGamesBacklogBackend.Common.Configuration;
 using VideoGamesBacklogBackend.DTOs.Catalog;
 using VideoGamesBacklogBackend.Interfaces.Catalog;
+using VideoGamesBacklogBackend.Services.Games;
 
 namespace VideoGamesBacklogBackend.Services.Catalog;
 
@@ -25,116 +26,41 @@ public class CatalogService(
         ? "https://api.rawg.io/api"
         : rawgSettings.Value.BaseUrl.TrimEnd('/');
 
-    public async Task<CatalogSearchResultDto> SearchGamesAsync(string query, CancellationToken cancellationToken = default)
+    public Task<CatalogSearchResultDto> SearchGamesAsync(string query, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(query))
-        {
-            return new CatalogSearchResultDto();
-        }
+            return Task.FromResult(new CatalogSearchResultDto());
 
         var cacheKey = $"catalog_search_{query.Trim().ToLowerInvariant()}";
-        if (cache.TryGetValue(cacheKey, out CatalogSearchResultDto? cachedResult) && cachedResult != null)
-        {
-            return cachedResult;
-        }
-
-        if (string.IsNullOrWhiteSpace(_apiKey))
-        {
-            logger.LogWarning("RAWG API key is not configured in RawgSettings. Please configure RAWG_API_KEY.");
-            return new CatalogSearchResultDto();
-        }
-
-        try
-        {
-            var url = $"{_baseUrl}/games?key={Uri.EscapeDataString(_apiKey)}&search={Uri.EscapeDataString(query)}";
-            var response = await httpClient.GetAsync(url, cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                logger.LogWarning("RAWG search failed with status {StatusCode} for query {Query}", response.StatusCode, query);
-                return new CatalogSearchResultDto();
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-            var root = doc.RootElement;
-            var count = root.TryGetProperty("count", out var countProp) ? countProp.GetInt32() : 0;
-            var games = new List<CatalogGameDto>();
-
-            if (root.TryGetProperty("results", out var resultsProp) && resultsProp.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in resultsProp.EnumerateArray())
-                {
-                    var mapped = MapJsonElementToGameDto(item);
-                    if (!string.IsNullOrWhiteSpace(mapped.Title))
-                    {
-                        games.Add(mapped);
-                    }
-                }
-            }
-
-            var result = new CatalogSearchResultDto
-            {
-                Count = count,
-                Results = games
-            };
-
-            cache.Set(cacheKey, result, SearchCacheTtl);
-            return result;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error occurred while searching games on RAWG for query '{Query}'", query);
-            return new CatalogSearchResultDto();
-        }
+        var url = $"{_baseUrl}/games?key={Uri.EscapeDataString(_apiKey)}&search={Uri.EscapeDataString(query)}";
+        return FetchCachedRawgAsync(
+            cacheKey,
+            SearchCacheTtl,
+            url,
+            ParseSearchResult,
+            new CatalogSearchResultDto(),
+            $"searching games for '{query}'",
+            cancellationToken);
     }
 
-    public async Task<CatalogGameDto?> GetGameDetailsAsync(string gameId, CancellationToken cancellationToken = default)
+    public Task<CatalogGameDto?> GetGameDetailsAsync(string gameId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(gameId))
-        {
-            return null;
-        }
+            return Task.FromResult<CatalogGameDto?>(null);
 
         var cacheKey = $"catalog_details_{gameId.Trim().ToLowerInvariant()}";
-        if (cache.TryGetValue(cacheKey, out CatalogGameDto? cachedGame) && cachedGame != null)
-        {
-            return cachedGame;
-        }
-
-        if (string.IsNullOrWhiteSpace(_apiKey))
-        {
-            logger.LogWarning("RAWG API key is not configured in RawgSettings. Please configure RAWG_API_KEY.");
-            return null;
-        }
-
-        try
-        {
-            var url = $"{_baseUrl}/games/{Uri.EscapeDataString(gameId)}?key={Uri.EscapeDataString(_apiKey)}";
-            var response = await httpClient.GetAsync(url, cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                logger.LogWarning("RAWG game details failed with status {StatusCode} for id {GameId}", response.StatusCode, gameId);
-                return null;
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-            var gameDto = MapJsonElementToGameDto(doc.RootElement);
-            cache.Set(cacheKey, gameDto, DetailsCacheTtl);
-            return gameDto;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error occurred while fetching game details from RAWG for id '{GameId}'", gameId);
-            return null;
-        }
+        var url = $"{_baseUrl}/games/{Uri.EscapeDataString(gameId)}?key={Uri.EscapeDataString(_apiKey)}";
+        return FetchCachedRawgAsync<CatalogGameDto?>(
+            cacheKey,
+            DetailsCacheTtl,
+            url,
+            root => MapJsonElementToGameDto(root),
+            null,
+            $"fetching game details for '{gameId}'",
+            cancellationToken);
     }
 
-    public async Task<CatalogSearchResultDto> GetPaginatedGamesAsync(
+    public Task<CatalogSearchResultDto> GetPaginatedGamesAsync(
         int page,
         int pageSize,
         string? search,
@@ -146,80 +72,34 @@ public class CatalogService(
         var safePageSize = Math.Clamp(pageSize, 1, 80);
         var cacheKey = $"catalog_page_{safePage}_{safePageSize}_{search ?? ""}_{ordering ?? ""}_{platforms ?? ""}";
 
-        if (cache.TryGetValue(cacheKey, out CatalogSearchResultDto? cachedResult) && cachedResult != null)
+        var queryParams = new List<string>
         {
-            return cachedResult;
-        }
+            $"key={Uri.EscapeDataString(_apiKey)}",
+            $"page={safePage}",
+            $"page_size={safePageSize}"
+        };
 
-        if (string.IsNullOrWhiteSpace(_apiKey))
-        {
-            logger.LogWarning("RAWG API key is not configured in RawgSettings. Please configure RAWG_API_KEY.");
-            return new CatalogSearchResultDto();
-        }
+        if (!string.IsNullOrWhiteSpace(search))
+            queryParams.Add($"search={Uri.EscapeDataString(search)}");
 
-        try
-        {
-            var queryParams = new List<string>
-            {
-                $"key={Uri.EscapeDataString(_apiKey)}",
-                $"page={safePage}",
-                $"page_size={safePageSize}"
-            };
+        if (!string.IsNullOrWhiteSpace(ordering))
+            queryParams.Add($"ordering={Uri.EscapeDataString(ordering)}");
 
-            if (!string.IsNullOrWhiteSpace(search))
-                queryParams.Add($"search={Uri.EscapeDataString(search)}");
+        if (!string.IsNullOrWhiteSpace(platforms))
+            queryParams.Add($"platforms={Uri.EscapeDataString(platforms)}");
 
-            if (!string.IsNullOrWhiteSpace(ordering))
-                queryParams.Add($"ordering={Uri.EscapeDataString(ordering)}");
-
-            if (!string.IsNullOrWhiteSpace(platforms))
-                queryParams.Add($"platforms={Uri.EscapeDataString(platforms)}");
-
-            var url = $"{_baseUrl}/games?{string.Join("&", queryParams)}";
-            var response = await httpClient.GetAsync(url, cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                logger.LogWarning("RAWG paginated games failed with status {StatusCode}", response.StatusCode);
-                return new CatalogSearchResultDto();
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-            var root = doc.RootElement;
-            var count = root.TryGetProperty("count", out var countProp) ? countProp.GetInt32() : 0;
-            var games = new List<CatalogGameDto>();
-
-            if (root.TryGetProperty("results", out var resultsProp) && resultsProp.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in resultsProp.EnumerateArray())
-                {
-                    var mapped = MapJsonElementToGameDto(item);
-                    if (!string.IsNullOrWhiteSpace(mapped.Title))
-                    {
-                        games.Add(mapped);
-                    }
-                }
-            }
-
-            var result = new CatalogSearchResultDto
-            {
-                Count = count,
-                Results = games
-            };
-
-            cache.Set(cacheKey, result, CatalogCacheTtl);
-            return result;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error occurred while fetching paginated games from RAWG");
-            return new CatalogSearchResultDto();
-        }
+        var url = $"{_baseUrl}/games?{string.Join("&", queryParams)}";
+        return FetchCachedRawgAsync(
+            cacheKey,
+            CatalogCacheTtl,
+            url,
+            ParseSearchResult,
+            new CatalogSearchResultDto(),
+            "fetching paginated games",
+            cancellationToken);
     }
 
-    public async Task<List<CatalogGameDto>> GetSimilarGamesAsync(
+    public Task<List<CatalogGameDto>> GetSimilarGamesAsync(
         List<int> genreIds,
         int excludeId,
         int count,
@@ -230,97 +110,125 @@ public class CatalogService(
         var genresParam = string.Join(",", genreIds ?? []);
         var cacheKey = $"catalog_similar_{genresParam}_{excludeId}_{targetCount}_{metacritic ?? 0}";
 
-        if (cache.TryGetValue(cacheKey, out List<CatalogGameDto>? cachedSimilar) && cachedSimilar != null)
+        var queryParams = new List<string>
         {
-            return cachedSimilar;
+            $"key={Uri.EscapeDataString(_apiKey)}",
+            "exclude_additions=true",
+            "ordering=-rating,-metacritic,-released",
+            $"page_size={Math.Min(40, targetCount * 3)}",
+            "platforms=1,4,7,18,22,186,187",
+            $"dates=2000-01-01,{DateTime.UtcNow:yyyy-MM-dd}"
+        };
+
+        if (!string.IsNullOrWhiteSpace(genresParam))
+            queryParams.Add($"genres={Uri.EscapeDataString(genresParam)}");
+
+        if (metacritic.HasValue && metacritic.Value > 0)
+        {
+            var range = metacritic.Value > 80 ? 15 : metacritic.Value > 60 ? 20 : 25;
+            var minMeta = Math.Max(0, metacritic.Value - range);
+            var maxMeta = Math.Min(100, metacritic.Value + range);
+            queryParams.Add($"metacritic={minMeta},{maxMeta}");
         }
+        else
+        {
+            queryParams.Add("metacritic=60,100");
+        }
+
+        var url = $"{_baseUrl}/games?{string.Join("&", queryParams)}";
+        return FetchCachedRawgAsync(
+            cacheKey,
+            SimilarCacheTtl,
+            url,
+            root => ParseGameResults(root)
+                .Where(mapped =>
+                {
+                    var titleLower = mapped.Title.ToLowerInvariant();
+                    return mapped.Id != excludeId
+                        && !string.IsNullOrWhiteSpace(mapped.CoverImage)
+                        && mapped.CoverImage != GameRules.PlaceholderCover
+                        && mapped.ReleaseYear.HasValue
+                        && mapped.Rating >= 3.0
+                        && mapped.RatingsCount >= 5
+                        && !titleLower.Contains("dlc")
+                        && !titleLower.Contains("expansion")
+                        && !titleLower.Contains("season pass");
+                })
+                .OrderByDescending(g => CalculateSimilarityScore(g, metacritic))
+                .Take(targetCount)
+                .ToList(),
+            [],
+            "fetching similar games",
+            cancellationToken);
+    }
+
+    private async Task<T> FetchCachedRawgAsync<T>(
+        string cacheKey,
+        TimeSpan ttl,
+        string url,
+        Func<JsonElement, T> parser,
+        T fallback,
+        string operationName,
+        CancellationToken cancellationToken)
+    {
+        if (cache.TryGetValue(cacheKey, out T? cached) && cached != null)
+            return cached;
 
         if (string.IsNullOrWhiteSpace(_apiKey))
         {
             logger.LogWarning("RAWG API key is not configured in RawgSettings. Please configure RAWG_API_KEY.");
-            return [];
+            return fallback;
         }
 
         try
         {
-            var queryParams = new List<string>
-            {
-                $"key={Uri.EscapeDataString(_apiKey)}",
-                "exclude_additions=true",
-                "ordering=-rating,-metacritic,-released",
-                $"page_size={Math.Min(40, targetCount * 3)}",
-                "platforms=1,4,7,18,22,186,187",
-                $"dates=2000-01-01,{DateTime.UtcNow:yyyy-MM-dd}"
-            };
-
-            if (!string.IsNullOrWhiteSpace(genresParam))
-            {
-                queryParams.Add($"genres={Uri.EscapeDataString(genresParam)}");
-            }
-
-            if (metacritic.HasValue && metacritic.Value > 0)
-            {
-                var range = metacritic.Value > 80 ? 15 : metacritic.Value > 60 ? 20 : 25;
-                var minMeta = Math.Max(0, metacritic.Value - range);
-                var maxMeta = Math.Min(100, metacritic.Value + range);
-                queryParams.Add($"metacritic={minMeta},{maxMeta}");
-            }
-            else
-            {
-                queryParams.Add("metacritic=60,100");
-            }
-
-            var url = $"{_baseUrl}/games?{string.Join("&", queryParams)}";
-            var response = await httpClient.GetAsync(url, cancellationToken);
-
+            using var response = await httpClient.GetAsync(url, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogWarning("RAWG similar games failed with status {StatusCode}", response.StatusCode);
-                return [];
+                logger.LogWarning("RAWG failed ({StatusCode}) while {Operation}", response.StatusCode, operationName);
+                return fallback;
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
 
-            var root = doc.RootElement;
-            var candidates = new List<CatalogGameDto>();
+            var result = parser(doc.RootElement);
+            if (result != null)
+                cache.Set(cacheKey, result, ttl);
 
-            if (root.TryGetProperty("results", out var resultsProp) && resultsProp.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in resultsProp.EnumerateArray())
-                {
-                    var mapped = MapJsonElementToGameDto(item);
-                    var titleLower = mapped.Title.ToLowerInvariant();
-
-                    if (mapped.Id != excludeId &&
-                        !string.IsNullOrWhiteSpace(mapped.Title) &&
-                        !string.IsNullOrWhiteSpace(mapped.CoverImage) &&
-                        mapped.CoverImage != "/placeholder.svg" &&
-                        mapped.ReleaseYear.HasValue &&
-                        mapped.Rating >= 3.0 &&
-                        mapped.RatingsCount >= 5 &&
-                        !titleLower.Contains("dlc") &&
-                        !titleLower.Contains("expansion") &&
-                        !titleLower.Contains("season pass"))
-                    {
-                        candidates.Add(mapped);
-                    }
-                }
-            }
-
-            var sorted = candidates
-                .OrderByDescending(g => CalculateSimilarityScore(g, metacritic))
-                .Take(targetCount)
-                .ToList();
-
-            cache.Set(cacheKey, sorted, SimilarCacheTtl);
-            return sorted;
+            return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogError(ex, "Error occurred while fetching similar games from RAWG");
-            return [];
+            logger.LogError(ex, "Error occurred on RAWG while {Operation}", operationName);
+            return fallback;
         }
+    }
+
+    private static CatalogSearchResultDto ParseSearchResult(JsonElement root)
+    {
+        var count = root.TryGetProperty("count", out var countProp) ? countProp.GetInt32() : 0;
+        return new CatalogSearchResultDto
+        {
+            Count = count,
+            Results = ParseGameResults(root)
+        };
+    }
+
+    private static List<CatalogGameDto> ParseGameResults(JsonElement root)
+    {
+        var games = new List<CatalogGameDto>();
+        if (!root.TryGetProperty("results", out var resultsProp) || resultsProp.ValueKind != JsonValueKind.Array)
+            return games;
+
+        foreach (var item in resultsProp.EnumerateArray())
+        {
+            var mapped = MapJsonElementToGameDto(item);
+            if (!string.IsNullOrWhiteSpace(mapped.Title))
+                games.Add(mapped);
+        }
+
+        return games;
     }
 
     private static double CalculateSimilarityScore(CatalogGameDto game, int? originalMetacritic)
@@ -370,20 +278,20 @@ public class CatalogService(
         if (element.TryGetProperty("background_image", out var bgProp) && !string.IsNullOrWhiteSpace(bgProp.GetString()))
             dto.CoverImage = bgProp.GetString()!;
         else
-            dto.CoverImage = "/placeholder.svg";
+            dto.CoverImage = GameRules.PlaceholderCover;
 
         if (element.TryGetProperty("developers", out var devsProp) && devsProp.ValueKind == JsonValueKind.Array && devsProp.GetArrayLength() > 0)
         {
             var firstDev = devsProp[0];
             if (firstDev.TryGetProperty("name", out var devName))
-                dto.Developer = devName.GetString() ?? "Sconosciuto";
+                dto.Developer = devName.GetString() ?? GameRules.UnknownMetadata;
         }
 
         if (element.TryGetProperty("publishers", out var pubsProp) && pubsProp.ValueKind == JsonValueKind.Array && pubsProp.GetArrayLength() > 0)
         {
             var firstPub = pubsProp[0];
             if (firstPub.TryGetProperty("name", out var pubName))
-                dto.Publisher = pubName.GetString() ?? "Sconosciuto";
+                dto.Publisher = pubName.GetString() ?? GameRules.UnknownMetadata;
         }
 
         if (element.TryGetProperty("released", out var relProp) && !string.IsNullOrWhiteSpace(relProp.GetString()))

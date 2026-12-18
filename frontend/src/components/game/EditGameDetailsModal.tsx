@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Game } from '../../types/game';
 import { useGameActions } from '../../store/hooks/gamesHooks';
 
@@ -9,6 +9,16 @@ interface EditGameDetailsModalProps {
   game: Game;
 }
 
+const toFormData = (game: Game) => ({
+  title: game.Title,
+  Developer: game.Developer,
+  Publisher: game.Publisher,
+  ReleaseYear: game.ReleaseYear,
+  Genres: (game.Genres || []).join(', '),
+  CoverImage: game.CoverImage,
+  Metacritic: game.Metacritic
+});
+
 const EditGameDetailsModal = ({
   isOpen,
   onClose,
@@ -16,15 +26,11 @@ const EditGameDetailsModal = ({
   game
 }: EditGameDetailsModalProps) => {
   const { update: updateGame } = useGameActions();
-  const [formData, setFormData] = useState({
-    title: game.Title,
-    Developer: game.Developer,
-    Publisher: game.Publisher,
-    ReleaseYear: game.ReleaseYear,
-    Genres: game.Genres.join(', '), // Convertiamo l'array in una stringa per il form
-    CoverImage: game.CoverImage,
-    Metacritic: game.Metacritic 
-  });
+  const [formData, setFormData] = useState(() => toFormData(game));
+
+  useEffect(() => {
+    if (isOpen) setFormData(toFormData(game));
+  }, [game, isOpen]);
 
   if (!isOpen) return null;
 

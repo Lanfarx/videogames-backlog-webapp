@@ -41,6 +41,9 @@ function mapGameFromApi(apiGame: any): Game {
     CompletionDate: apiGame.completionDate,
     PlatinumDate: apiGame.platinumDate,
     HoursPlayed: apiGame.hoursPlayed,
+    LastPlayedAt: apiGame.lastPlayedAt,
+    AchievementsUnlocked: apiGame.achievementsUnlocked,
+    AchievementsTotal: apiGame.achievementsTotal,
     Metacritic: apiGame.metacritic,
     Rating: apiGame.rating,
     Notes: apiGame.notes,
@@ -158,40 +161,6 @@ export const updateComment = async (GameId: number, commentId: number, comment: 
   return mapCommentFromApi(res.data);
 };
 
-// Statistiche
-export const getGameStats = async (): Promise<{
-  total: number;
-  inProgress: number;
-  completed: number;
-  notStarted: number;
-  abandoned: number;
-  platinum: number;
-  totalHours: number;
-  totalSpent: number;
-  averagePrice: number;
-  freeGames: number;
-  highestPrice: number;
-  highestPriceGameTitle?: string;
-  costPerHour: number;
-}> => {
-  const res = await apiClient.get(`${API_URL}/stats`);
-  return {
-    total: res.data.total,
-    inProgress: res.data.inProgress,
-    completed: res.data.completed,
-    notStarted: res.data.notStarted,
-    abandoned: res.data.abandoned,
-    platinum: res.data.platinum,
-    totalHours: res.data.totalHours,
-    totalSpent: res.data.totalSpent,
-    averagePrice: res.data.averagePrice,
-    freeGames: res.data.freeGames,
-    highestPrice: res.data.highestPrice,
-    highestPriceGameTitle: res.data.highestPriceGameTitle,
-    costPerHour: res.data.costPerHour
-  };
-};
-
 // Giochi in corso paginati
 export const getInProgressGamesPaginated = async (page: number = 1, pageSize: number): Promise<{
   games: any[];
@@ -215,42 +184,39 @@ export const getInProgressGamesPaginated = async (page: number = 1, pageSize: nu
   };
 };
 
-// Tutti i giochi paginati
-export const getGamesPaginated = async (
-  page: number = 1,
-  pageSize: number,
-  filters?: string,
-  sortBy?: string,
-  sortOrder?: string,
-  search?: string
-): Promise<{
-  games: Game[];
-  currentPage: number;
-  totalPages: number;
-  totalItems: number;
-  pageSize: number;
-  hasNextPage: boolean;
-  hasPreviousPage: boolean;
-}> => {
-  const params = new URLSearchParams({
-    page: page.toString(),
-    pageSize: pageSize.toString(),
-  });
+export const bulkUpdateGamesStatus = async (gameIds: number[], status: string): Promise<Game[]> => {
+  const res = await apiClient.patch<Game[]>(`${API_URL}/bulk/status`, { gameIds, status });
+  return res.data.map(mapGameFromApi);
+};
 
-  if (filters) params.append('filters', filters);
-  if (sortBy) params.append('sortBy', sortBy);
-  if (sortOrder) params.append('sortOrder', sortOrder);
-  if (search) params.append('search', search);
+export const bulkDeleteGames = async (gameIds: number[]): Promise<void> => {
+  await apiClient.delete(`${API_URL}/bulk`, { data: { gameIds } });
+};
 
-  const res = await apiClient.get<BackendPaginatedResponse<any>>(`${API_URL}/paginated?${params.toString()}`);
-  const paginated = mapPaginatedResponse(res.data, mapGameFromApi);
-  return {
-    games: paginated.items,
-    currentPage: paginated.currentPage,
-    totalPages: paginated.totalPages,
-    totalItems: paginated.totalItems,
-    pageSize: paginated.pageSize,
-    hasNextPage: paginated.hasNextPage,
-    hasPreviousPage: paginated.hasPreviousPage
-  };
+export interface MonthValue {
+  month: string; // yyyy-MM
+  value: number;
+}
+
+export interface DayGame {
+  title: string;
+  hours: number;
+}
+
+export interface DayValue {
+  date: string; // yyyy-MM-dd
+  value: number;
+  topGames: DayGame[];
+  otherGamesCount: number;
+}
+
+export interface DashboardSeries {
+  hoursPerMonth: MonthValue[];
+  backlogTrend: MonthValue[];
+  hoursPerDay: DayValue[];
+}
+
+export const getDashboardSeries = async (): Promise<DashboardSeries> => {
+  const res = await apiClient.get<DashboardSeries>(`${API_URL}/dashboard`);
+  return res.data;
 };

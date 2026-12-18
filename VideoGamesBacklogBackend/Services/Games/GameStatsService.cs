@@ -11,16 +11,16 @@ namespace VideoGamesBacklogBackend.Services.Games;
 [UsedImplicitly]
 public class GameStatsService(AppDbContext dbContext, IMemoryCache cache) : IGameStatsService
 {
-    public async Task<GameStatsDto> GetGameStatsAsync(int userId) => await GetUserStatsAsync(userId);
-
+    // Statistiche mostrate nei profili degli amici: le proprie le calcola il client dai giochi caricati
     public async Task<GameStatsDto> GetUserStatsAsync(int userId)
     {
-        var cacheKey = $"UserStats_{userId}";
+        var cacheKey = GameRules.UserStatsCacheKey(userId);
         return await cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
 
             var stats = await dbContext.Games
+            .AsNoTracking()
             .Where(g => g.UserId == userId)
             .GroupBy(g => 1)
             .Select(g => new {
@@ -40,6 +40,7 @@ public class GameStatsService(AppDbContext dbContext, IMemoryCache cache) : IGam
         if (stats == null) return new GameStatsDto();
 
         var highestPriceGame = await dbContext.Games
+            .AsNoTracking()
             .Where(g => g.UserId == userId && g.Price.HasValue)
             .OrderByDescending(g => g.Price)
             .Select(g => new { g.Title, g.Price })

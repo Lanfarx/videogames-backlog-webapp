@@ -17,7 +17,7 @@ namespace VideoGamesBacklogBackend.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.5")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -165,12 +165,18 @@ namespace VideoGamesBacklogBackend.Migrations
                     b.Property<string>("AdditionalInfo")
                         .HasColumnType("text");
 
-                    b.Property<int>("GameId")
+                    b.Property<int?>("GameId")
                         .HasColumnType("integer");
 
                     b.Property<string>("GameTitle")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int>("HoursDelta")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Source")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("timestamp with time zone");
@@ -178,9 +184,18 @@ namespace VideoGamesBacklogBackend.Migrations
                     b.Property<int>("Type")
                         .HasColumnType("integer");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("GameId");
+
+                    b.HasIndex("UserId", "Timestamp");
+
+                    b.HasIndex("UserId", "GameId", "Timestamp");
+
+                    b.HasIndex("UserId", "Type", "Timestamp");
 
                     b.ToTable("Activities");
                 });
@@ -288,6 +303,15 @@ namespace VideoGamesBacklogBackend.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("AchievementsTotal")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("AchievementsUnlocked")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateOnly?>("CompletionDate")
                         .HasColumnType("date");
 
@@ -303,6 +327,9 @@ namespace VideoGamesBacklogBackend.Migrations
 
                     b.Property<int>("HoursPlayed")
                         .HasColumnType("integer");
+
+                    b.Property<DateTime?>("LastPlayedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("Metacritic")
                         .HasColumnType("integer");
@@ -339,6 +366,9 @@ namespace VideoGamesBacklogBackend.Migrations
                         .IsRequired()
                         .HasColumnType("varchar(20)");
 
+                    b.Property<int?>("SteamAppId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasColumnType("text");
@@ -350,7 +380,9 @@ namespace VideoGamesBacklogBackend.Migrations
 
                     b.HasIndex("NormalizedTitle");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "NormalizedTitle");
+
+                    b.HasIndex("UserId", "SteamAppId");
 
                     b.ToTable("Games");
                 });
@@ -480,8 +512,15 @@ namespace VideoGamesBacklogBackend.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean");
 
+                    b.PrimitiveCollection<int[]>("ExcludedSteamAppIds")
+                        .IsRequired()
+                        .HasColumnType("integer[]");
+
                     b.Property<string>("FullName")
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastSteamSyncAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
@@ -644,10 +683,17 @@ namespace VideoGamesBacklogBackend.Migrations
                     b.HasOne("VideoGamesBacklogBackend.Entities.Game", "Game")
                         .WithMany("Activities")
                         .HasForeignKey("GameId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("VideoGamesBacklogBackend.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("Game");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("VideoGamesBacklogBackend.Entities.ActivityComment", b =>
@@ -821,6 +867,9 @@ namespace VideoGamesBacklogBackend.Migrations
                             b1.Property<string>("Theme")
                                 .IsRequired()
                                 .HasColumnType("text");
+
+                            b1.Property<int?>("YearlyGoal")
+                                .HasColumnType("integer");
 
                             b1.HasKey("UserId");
 

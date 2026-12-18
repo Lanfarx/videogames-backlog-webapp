@@ -12,7 +12,7 @@ public class HealthController(AppDbContext context, ILogger<HealthController> lo
     {
         try
         {
-            var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var canConnect = await context.Database.CanConnectAsync(cts.Token);
             if (canConnect)
             {

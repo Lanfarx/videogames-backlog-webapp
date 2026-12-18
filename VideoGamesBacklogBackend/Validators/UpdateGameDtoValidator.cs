@@ -16,7 +16,7 @@ public class UpdateGameDtoValidator : AbstractValidator<UpdateGameDto>
             .WithMessage($"L'anno di uscita deve essere tra 1970 e {DateTime.Now.Year + 5}.");
 
         RuleFor(x => x.Price)
-            .GreaterThanOrEqualTo(0).When(x => x.Price.HasValue && x.Price.Value != -1)
+            .GreaterThanOrEqualTo(0).When(x => x.Price.HasValue && x.Price.Value != -1 && x.Price.Value != -2)
             .WithMessage("Il prezzo non può essere negativo.");
 
         RuleFor(x => x.HoursPlayed)

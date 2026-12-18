@@ -44,7 +44,7 @@ export default function GamePage() {
   // Nuova logica commenti asincrona con prevenzione flooding
   const { Comments, addComment, deleteComment, updateComment } = useGameComments(game?.id ?? -1);
   // Nuova logica CRUD giochi
-  const { update, remove } = useGameActions();
+  const { update, updateStatus, updatePlaytime, remove } = useGameActions();
   
   // Gestione stati di loading ed errore
   // Mostra spinner durante il caricamento
@@ -94,7 +94,7 @@ export default function GamePage() {
     }    
     
     // Aggiorna lo stato nel Redux store - il backend creerà automaticamente l'attività
-    update(game.id, { Status: newStatus });
+    await updateStatus(game.id, newStatus);
   };  const handleEditGame = (updatedGameDetails: Partial<Game>) => {
     update(game.id, updatedGameDetails);
   };  const handleDeleteGame = () => {
@@ -102,7 +102,7 @@ export default function GamePage() {
     handleBackToLibrary();
   };const handleUpdatePlaytime = async (newHours: number) => {
     // Aggiorna il playtime nel Redux store - il backend creerà automaticamente l'attività
-    update(game.id, { HoursPlayed: newHours });
+    await updatePlaytime(game.id, newHours);
   };// Commenti asincroni
   const handleAddComment = (text: string) => {
     const today = new Date();

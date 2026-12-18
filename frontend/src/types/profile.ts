@@ -17,6 +17,7 @@ export interface UserProfile {
   tags?: string[];             // Tag/interessi dell'utente
   privacySettings: PrivacySettings;
   steamId?: string;          // ID Steam (opzionale)
+  lastSteamSyncAt?: string | null; // Ultima sincronizzazione Steam
   appPreferences: AppPreferences;
   library: Game[];             // Libreria giochi dell'utente
 }
@@ -40,6 +41,7 @@ export interface AppPreferences {
   accentColor: AccentColor;
   dateFormat: string;
   notifications: boolean;
+  yearlyGoal?: number | null;  // giochi da completare nell'anno
 }
 
 import type { Game } from './game';import { AccentColor } from './theme';

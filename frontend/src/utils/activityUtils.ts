@@ -133,6 +133,24 @@ export function sortActivitiesByDate(activities: Activity[]): Activity[] {
 }
 
 /**
+ * Raggruppa le attività per giorno (più recente prima), mantenendo l'ordine dato dentro ogni giorno
+ */
+export function groupActivitiesByDay(activities: Activity[]): { day: string; label: string; activities: Activity[] }[] {
+  const groups: { day: string; label: string; activities: Activity[] }[] = [];
+  activities.forEach(activity => {
+    const date = new Date(activity.timestamp);
+    const day = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    const last = groups[groups.length - 1];
+    if (last?.day === day) {
+      last.activities.push(activity);
+    } else {
+      groups.push({ day, label: date.toLocaleDateString('it-IT', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }), activities: [activity] });
+    }
+  });
+  return groups;
+}
+
+/**
  * Raggruppa le attività per mese e anno
  */
 export function groupActivitiesByMonth(activities: Activity[]): ActivityGroup[] {
@@ -266,6 +284,14 @@ export function isBulkActivity(activity: Activity): boolean {
     info.startsWith('hai aggiornato') ||
     info.startsWith('hai aggiunto')
   );
+}
+
+export function splitBulkAddedActivity(activity: Activity): { header: string; titles: string[] } | null {
+  if (activity.type !== 'Added' || !isBulkActivity(activity) || !activity.additionalInfo) return null;
+  const sep = activity.additionalInfo.indexOf(': ');
+  if (sep === -1) return null;
+  const titles = activity.additionalInfo.slice(sep + 2).split(', ').filter(Boolean);
+  return titles.length > 0 ? { header: activity.additionalInfo.slice(0, sep), titles } : null;
 }
 
 export function getActivitytext(activity: Activity): string {

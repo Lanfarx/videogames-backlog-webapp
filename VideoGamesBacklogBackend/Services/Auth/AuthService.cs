@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text;
 using AutoMapper;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using VideoGamesBacklogBackend.Common.Configuration;
 using VideoGamesBacklogBackend.Common.DTOs.Auth;
@@ -15,7 +16,7 @@ namespace VideoGamesBacklogBackend.Services.Auth;
 public class AuthService(
     UserManager<User> userManager,
     SignInManager<User> signInManager,
-    IConfiguration configuration,
+    IOptions<JwtSettings> jwtOptions,
     IEmailService emailService,
     IMapper mapper,
     ILogger<AuthService> logger)
@@ -56,7 +57,9 @@ public class AuthService(
     public async Task<User?> GetCurrentUserAsync(int userId)
     {
         return await userManager.FindByIdAsync(userId.ToString());
-    }        public async Task<bool> ForgotPasswordAsync(ForgotPasswordModel model)
+    }
+
+    public async Task<bool> ForgotPasswordAsync(ForgotPasswordModel model)
     {
         var user = await userManager.FindByEmailAsync(model.Email);
         if (user == null)
@@ -88,21 +91,27 @@ public class AuthService(
 
     private string GenerateJwtToken(User user)
     {
-        var jwtSettings = configuration.GetSection("JwtSettings").Get<JwtSettings>();            var claims = new[]
+        var jwtSettings = jwtOptions.Value;
+        var claims = new[]
         {
             new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()), 
             new Claim(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty),
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings?.SecretKey ?? throw new InvalidOperationException("JWT SecretKey not configured")));
+        if (string.IsNullOrWhiteSpace(jwtSettings.SecretKey))
+        {
+            throw new InvalidOperationException("JwtSettings:SecretKey is required.");
+        }
+
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings.SecretKey));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         var token = new JwtSecurityToken(
             issuer: jwtSettings.Issuer,
             audience: jwtSettings.Audience,
             claims: claims,
-            expires: DateTime.Now.AddMinutes(jwtSettings.ExpiryMinutes),
+            expires: DateTime.UtcNow.AddMinutes(jwtSettings.ExpiryMinutes),
             signingCredentials: creds
         );
 
