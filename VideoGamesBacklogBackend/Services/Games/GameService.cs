@@ -146,42 +146,37 @@ public class GameService(
         return mapper.Map<GameDto>(game);
     }
 
+    private static DateOnly? ClearIfMin(DateOnly date) => date == DateOnly.MinValue ? null : date;
+
     public async Task<GameDto?> UpdateGameAsync(int userId, int gameId, UpdateGameDto updateDto)
     {
         var game = await dbContext.Games.GetByIdAndUserOrThrowAsync(gameId, userId);
 
-        var previousRating = game.Rating;
-
-        mapper.Map(updateDto, game);
-        game.NormalizedTitle = GameTitleMatcher.GetFullyNormalizedTitle(game.Title);
-
-        if (game.CompletionDate == DateOnly.MinValue) game.CompletionDate = null;
-        if (game.PlatinumDate == DateOnly.MinValue) game.PlatinumDate = null;
-
-        if (updateDto.Price.HasValue)
+        if (!string.IsNullOrWhiteSpace(updateDto.Title))
         {
-            game.Price = updateDto.Price.Value == -2 ? null : updateDto.Price.Value;
+            game.Title = updateDto.Title;
+            game.NormalizedTitle = GameTitleMatcher.GetFullyNormalizedTitle(game.Title);
         }
+        if (updateDto.Platform != null) game.Platform = updateDto.Platform;
+        if (updateDto.Genres != null) game.Genres = updateDto.Genres;
+        if (updateDto.CoverImage != null) game.CoverImage = updateDto.CoverImage;
+        if (updateDto.Developer != null) game.Developer = updateDto.Developer;
+        if (updateDto.Publisher != null) game.Publisher = updateDto.Publisher;
+        if (updateDto.Notes != null) game.Notes = updateDto.Notes;
 
-        if (updateDto.Metacritic.HasValue)
-        {
-            game.Metacritic = updateDto.Metacritic.Value <= 0 ? null : updateDto.Metacritic.Value;
-        }
+        if (updateDto.CompletionDate.HasValue) game.CompletionDate = ClearIfMin(updateDto.CompletionDate.Value);
+        if (updateDto.PlatinumDate.HasValue) game.PlatinumDate = ClearIfMin(updateDto.PlatinumDate.Value);
+        if (updateDto.PurchaseDate.HasValue) game.PurchaseDate = ClearIfMin(updateDto.PurchaseDate.Value);
 
-        if (updateDto.PurchaseDate != null)
-        {
-            game.PurchaseDate = updateDto.PurchaseDate.Value == DateOnly.MinValue ? null : updateDto.PurchaseDate;
-        }
+        if (updateDto.Price.HasValue) game.Price = updateDto.Price.Value == -2 ? null : updateDto.Price.Value;
+        if (updateDto.Metacritic.HasValue) game.Metacritic = updateDto.Metacritic.Value <= 0 ? null : updateDto.Metacritic.Value;
+        if (updateDto.ReleaseYear.HasValue) game.ReleaseYear = updateDto.ReleaseYear.Value;
 
-        if (updateDto.ReleaseYear.HasValue)
+        if (updateDto.Rating is { } rating && rating != game.Rating)
         {
-            game.ReleaseYear = updateDto.ReleaseYear.Value;
-        }
-
-        if (updateDto.Rating.HasValue && updateDto.Rating.Value != previousRating)
-        {
-            game.Rating = updateDto.Rating.Value;
-            await activityService.CreateRatingActivityAsync(game, updateDto.Rating.Value, previousRating, userId);
+            var previousRating = game.Rating;
+            game.Rating = rating;
+            await activityService.CreateRatingActivityAsync(game, rating, previousRating, userId);
         }
 
         if (updateDto.Review != null)
@@ -258,11 +253,7 @@ public class GameService(
     {
         var game = await dbContext.Games.GetByIdAndUserOrThrowAsync(gameId, userId);
 
-        var hoursBefore = game.HoursPlayed;
         await PlaytimeChangeFunctionAsync(hoursPlayed, game, userId);
-        // Ore inserite a mano: l'ultima sessione è adesso (con Steam la imposta la sync)
-        if (hoursPlayed > hoursBefore) game.LastPlayedAt = DateTime.UtcNow;
-
         await dbContext.SaveChangesAsync();
         InvalidateUserStatsCache(userId);
         return mapper.Map<GameDto>(game);
@@ -270,7 +261,9 @@ public class GameService(
 
     private async Task PlaytimeChangeFunctionAsync(int hoursPlayed, Game game, int userId)
     {
-        var (updatedGame, _, previousHours, wasNotStarted) = ApplyPlaytimeChange(game, hoursPlayed);
+        var (_, _, previousHours, wasNotStarted) = ApplyPlaytimeChange(game, hoursPlayed);
+        // Ore inserite a mano: l'ultima sessione è adesso (con Steam la imposta la sync)
+        if (hoursPlayed > previousHours) game.LastPlayedAt = DateTime.UtcNow;
 
         await activityService.CreatePlaytimeActivityAsync(game, hoursPlayed, previousHours, wasNotStarted, userId);
     }

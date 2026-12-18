@@ -28,7 +28,6 @@ import PublicProfileView from './components/friends/PublicProfileView';
 import LandingPage from './pages/landing/LandingPage';
 import WishlistPage from './pages/wishlist/WishlistPage';
 import { ToastProvider } from './contexts/ToastContext';
-import { SteamAutoSync } from './hooks/useSteamAutoSync';
 
 const PROFILE_RETRY_DELAYS_MS = [2000, 4000, 6000];
 
@@ -131,9 +130,10 @@ function App() {
 
     // Se tutto è ok (token presente e profilo caricato), consenti l'accesso
     return <Outlet />;
-  };  return (
+  };
+
+  return (
     <ToastProvider>
-      <SteamAutoSync />
       <div className="App">
         <Routes>
         {/* Landing page */}

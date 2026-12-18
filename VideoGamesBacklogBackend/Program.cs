@@ -11,6 +11,7 @@ using VideoGamesBacklogBackend.Entities;
 using VideoGamesBacklogBackend.Infrastructure.Data;
 using VideoGamesBacklogBackend.Infrastructure.Middleware;
 using VideoGamesBacklogBackend.Mappers;
+using VideoGamesBacklogBackend.Services.Steam;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using FluentValidation;
@@ -231,6 +232,9 @@ builder.Services.Configure<SteamSettings>(options => {
     options.ApiKey = builder.Configuration["SteamApiKey"] 
                    ?? Environment.GetEnvironmentVariable("STEAM_API_KEY") 
                    ?? string.Empty;
+    options.CronSecret = builder.Configuration["SteamCronSecret"]
+                       ?? Environment.GetEnvironmentVariable("STEAM_CRON_SECRET")
+                       ?? string.Empty;
 });
 
 // Configurazione RAWG Settings
@@ -260,6 +264,7 @@ foreach (var serviceInterface in serviceInterfaces)
         builder.Services.AddScoped(serviceInterface, implementation);
     }
 }
+builder.Services.AddSingleton<SteamSyncCoordinator>();
 builder.Services.AddHttpClient();
 builder.Services.AddMemoryCache();
 

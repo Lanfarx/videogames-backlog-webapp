@@ -1,13 +1,11 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
 import { useAppDispatch, useAppSelector } from '../store/hooks';
 import { fetchGames } from '../store/thunks/gamesThunks';
 import { syncWithSteam } from '../store/services/steamService';
 import { setSteamPendingCount, setSteamSynced, setSteamSyncing } from '../store/slice/userSlice';
 import { useToast } from '../contexts/ToastContext';
 
-const STEAM_AUTO_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
-
-// Evita richieste /sync duplicate se più componenti (es. SteamAutoSync e sync manuale) partono insieme
+// Evita richieste /sync duplicate se più componenti partono insieme
 let inFlightSync: Promise<void> | null = null;
 
 export function storeSteamPendingCount(dispatch: ReturnType<typeof useAppDispatch>, count: number) {
@@ -46,20 +44,4 @@ export function useSteamSyncNow() {
   }, [dispatch, showToast]);
 
   return { sync, syncing };
-}
-
-// Sync automatica all'apertura dell'app, al massimo ogni 6 ore (l'orario dell'ultima sync è sul server)
-export function SteamAutoSync() {
-  const steamId = useAppSelector(state => state.user.profile?.steamId);
-  const lastSync = useAppSelector(state => state.user.profile?.lastSteamSyncAt);
-  const { sync } = useSteamSyncNow();
-
-  useEffect(() => {
-    if (!steamId) return;
-    if (lastSync && Date.now() - Date.parse(lastSync) < STEAM_AUTO_SYNC_INTERVAL_MS) return;
-    sync(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- una volta per Steam ID: lastSync cambia proprio per effetto della sync
-  }, [steamId, sync]);
-
-  return null;
 }

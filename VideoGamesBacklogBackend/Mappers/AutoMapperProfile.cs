@@ -23,13 +23,6 @@ public class AutoMapperProfile : Profile
             
         CreateMap<CreateGameDto, Game>()
             .ForMember(dest => dest.Status, opt => opt.MapFrom(src => ParseGameStatus(src.Status)));
-            
-        CreateMap<UpdateGameDto, Game>()
-            .ForMember(dest => dest.Status, opt => opt.Ignore())
-            .ForMember(dest => dest.HoursPlayed, opt => opt.Ignore())
-            .ForMember(dest => dest.Rating, opt => opt.Ignore())
-            .ForMember(dest => dest.ReleaseYear, opt => opt.Ignore())
-            .ForAllMembers(opts => opts.Condition((_, _, srcMember) => srcMember != null));
 
         CreateMap<User, UserProfileDto>().ReverseMap();
             

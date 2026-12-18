@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -24,6 +25,7 @@ public class SteamService(
     ILogger<SteamService> logger)
     : ISteamService
 {
+    private static readonly ConcurrentDictionary<int, SemaphoreSlim> UserLocks = new();
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     private static readonly Regex YearRegex = new(@"\b(19|20)\d{2}\b", RegexOptions.Compiled);
 
@@ -57,6 +59,20 @@ public class SteamService(
     /// quelli nuovi passano dalla lista "Da importare".
     /// </summary>
     public async Task<SteamSyncResponse> SyncSteamGamesAsync(int userId, CancellationToken cancellationToken = default)
+    {
+        var userLock = UserLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await userLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await SyncSteamGamesCoreAsync(userId, cancellationToken);
+        }
+        finally
+        {
+            userLock.Release();
+        }
+    }
+
+    private async Task<SteamSyncResponse> SyncSteamGamesCoreAsync(int userId, CancellationToken cancellationToken)
     {
         var user = await GetUserWithSteamIdAsync(userId, cancellationToken);
         var owned = await GetSteamGamesAsync(user.SteamId!, cancellationToken);

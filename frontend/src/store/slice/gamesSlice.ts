@@ -1,5 +1,5 @@
-import { createSlice } from '@reduxjs/toolkit';
-import type { Game, GameReview, GameComment } from '../../types/game';
+import { createSlice, isAnyOf } from '@reduxjs/toolkit';
+import type { Game } from '../../types/game';
 import {
   fetchGames,
   fetchGameById,
@@ -35,6 +35,11 @@ const initialState: GamesState = {
   gamesLoaded: false,
   loadedGameTitles: [],
   loadedCommentGameIds: [],
+};
+
+const replaceGamePreservingComments = (games: Game[], updated: Game) => {
+  const idx = games.findIndex(g => g.id === updated.id);
+  if (idx !== -1) games[idx] = { ...updated, Comments: games[idx].Comments };
 };
 
 const gamesSlice = createSlice({
@@ -104,23 +109,12 @@ const gamesSlice = createSlice({
         state.error = action.error.message || 'Errore nel caricamento';
       })      .addCase(addGame.fulfilled, (state, action) => {
         state.games.push(action.payload);
-      })        .addCase(updateGameThunk.fulfilled, (state, action) => {
-        const idx = state.games.findIndex(g => g.id === action.payload.id);
-        if (idx !== -1) state.games[idx] = action.payload;
-      })      .addCase(updateGameStatusThunk.fulfilled, (state, action) => {
-        const idx = state.games.findIndex(g => g.id === action.payload.id);
-        if (idx !== -1) state.games[idx] = action.payload;
-      })      .addCase(updateGamePlaytimeThunk.fulfilled, (state, action) => {
-        const idx = state.games.findIndex(g => g.id === action.payload.id);
-        if (idx !== -1) state.games[idx] = action.payload;
-      }).addCase(deleteGameThunk.fulfilled, (state, action) => {
+      })
+      .addCase(deleteGameThunk.fulfilled, (state, action) => {
         state.games = state.games.filter(g => g.id !== action.payload);
       })
       .addCase(bulkUpdateStatusThunk.fulfilled, (state, action) => {
-        action.payload.forEach(updated => {
-          const idx = state.games.findIndex(g => g.id === updated.id);
-          if (idx !== -1) state.games[idx] = updated;
-        });
+        action.payload.forEach(updated => replaceGamePreservingComments(state.games, updated));
       })
       .addCase(bulkDeleteThunk.fulfilled, (state, action) => {
         state.games = state.games.filter(g => !action.payload.includes(g.id));
@@ -161,7 +155,13 @@ const gamesSlice = createSlice({
             game.Comments[commentIndex] = action.payload.comment;
           }
         }
-      });
+      })
+      .addMatcher(
+        isAnyOf(updateGameThunk.fulfilled, updateGameStatusThunk.fulfilled, updateGamePlaytimeThunk.fulfilled),
+        (state, action) => {
+          replaceGamePreservingComments(state.games, action.payload);
+        }
+      );
   }
 });
 
