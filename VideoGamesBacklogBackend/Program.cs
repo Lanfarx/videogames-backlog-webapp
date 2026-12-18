@@ -281,24 +281,6 @@ app.UseCors("AllowAll");
 // Aggiunta del Global Exception Handler Middleware
 app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
 
-// TEST CONNESSIONE DATABASE ALL'AVVIO (solo un test basico)
-
-try
-{
-    using var scope = app.Services.CreateScope();
-    var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    
-    var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-    var canConnect = await context.Database.CanConnectAsync(cts.Token);
-
-    Console.WriteLine(canConnect ? "Database connection successful!" : "Database connection failed");
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"Database connection error: {ex.Message}");
-    Console.WriteLine("Continuing startup - connection will be retried on first request");
-}
-
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();

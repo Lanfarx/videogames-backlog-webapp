@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate, useLocation, Outlet } from 'react-router-dom';
+import { Routes, Route, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import Layout from './components/layout/Layout';
 import HomePage from './pages/header/HomePage';
 import LibraryPage from './pages/header/LibraryPage';
@@ -21,7 +21,7 @@ import ResetPasswordPage from './pages/auth/ResetPasswordPage';
 import AuthLayout from './components/auth/AuthLayout';
 import { getToken } from './utils/getToken';
 import { getProfile } from './store/services/profileService';
-import { setUserProfile, setProfileLoading, setProfileLoadError } from './store/slice/userSlice';
+import { setUserProfile, setProfileLoading, setProfileLoadError, clearUserProfile } from './store/slice/userSlice';
 import LoadingSpinner from './components/loading/LoadingSpinner';
 import FriendsPage from './pages/header/FriendsPage';
 import PublicProfileView from './components/friends/PublicProfileView';
@@ -30,44 +30,57 @@ import WishlistPage from './pages/wishlist/WishlistPage';
 import { ToastProvider } from './contexts/ToastContext';
 import { SteamAutoSync } from './hooks/useSteamAutoSync';
 
+const PROFILE_RETRY_DELAYS_MS = [2000, 4000, 6000];
+
 function App() {
   const dispatch = useAppDispatch();
-  const location = useLocation();
+  const navigate = useNavigate();
   const userProfile = useAppSelector((state) => state.user.profile);
-  const isProfileLoading = useAppSelector((state) => state.user.isProfileLoading);
-    // Ref per tenere traccia se il profilo è già stato richiesto
-  const profileRequestedRef = React.useRef(false);
-  
-  // Carica il profilo utente all'avvio se c'è un token ma il profilo non è nello stato globale
-  React.useEffect(() => {
-    const token = getToken();
-    if (token && !userProfile && !profileRequestedRef.current) {
-      profileRequestedRef.current = true;
-      dispatch(setProfileLoading(true));
-      getProfile()
-        .then((profile) => {
-          dispatch(setUserProfile(profile));
-        })
-        .catch((error) => {
-          dispatch(setProfileLoadError('Errore nel caricamento del profilo'));
-          profileRequestedRef.current = false; // Reset per permettere retry in caso di errore
-        });
-    }
-  }, [dispatch, userProfile]); // Rimuoviamo isProfileLoading dalle dipendenze per evitare loop
-  // Reset del flag quando il profilo viene caricato con successo
-  React.useEffect(() => {
-    if (userProfile) {
-      profileRequestedRef.current = false;
-    }
-  }, [userProfile]);
+  const [profileRetryKey, setProfileRetryKey] = React.useState(0);
 
-  // Reset del flag quando non c'è token (logout)
+  // Carica il profilo all'avvio se c'è un token: su errori temporanei (es. cold-start Render 503) ritenta senza sloggare
   React.useEffect(() => {
     const token = getToken();
-    if (!token) {
-      profileRequestedRef.current = false;
-    }
-  }, [location.pathname]); // Controlla ad ogni cambio di route
+    if (!token || userProfile) return;
+
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const loadProfile = async (attempt: number) => {
+      if (cancelled) return;
+      dispatch(setProfileLoading(true));
+      try {
+        const profile = await getProfile();
+        if (!cancelled) dispatch(setUserProfile(profile));
+      } catch (error: any) {
+        if (cancelled) return;
+
+        const status = error?.response?.status;
+        if (status === 401) {
+          localStorage.removeItem('token');
+          sessionStorage.removeItem('token');
+          dispatch(clearUserProfile());
+          dispatch(setProfileLoadError('Sessione scaduta'));
+          return;
+        }
+
+        const isTransient = !status || status >= 500;
+        if (isTransient && attempt < PROFILE_RETRY_DELAYS_MS.length) {
+          retryTimer = setTimeout(() => loadProfile(attempt + 1), PROFILE_RETRY_DELAYS_MS[attempt]);
+          return;
+        }
+
+        dispatch(setProfileLoadError('Server momentaneamente non raggiungibile. Riprova tra qualche secondo.'));
+      }
+    };
+
+    loadProfile(0);
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [dispatch, userProfile, profileRetryKey]);
+
   const ProtectedRoute = () => {
     const token = getToken();
     const profile = useAppSelector((state) => state.user.profile);
@@ -79,9 +92,36 @@ function App() {
       return <Navigate to="/landing" />;
     }
 
-    // Se c'è un errore nel caricamento del profilo, reindirizza al login
+    // Errore di rete o server non raggiungibile: conserva il token e permetti di riprovare senza forzare il login
     if (loadError) {
-      return <Navigate to="/landing" />;
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-secondary-bg p-6">
+          <div className="max-w-md w-full bg-primary-bg border border-border-color rounded-xl p-6 text-center space-y-4 shadow-sm">
+            <p className="text-text-primary font-medium">{loadError}</p>
+            <div className="flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setProfileRetryKey(k => k + 1)}
+                className="px-4 py-2 rounded-lg bg-accent-primary text-white text-sm font-medium hover:opacity-90 transition-opacity"
+              >
+                Riprova
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem('token');
+                  sessionStorage.removeItem('token');
+                  dispatch(clearUserProfile());
+                  navigate('/login');
+                }}
+                className="px-4 py-2 rounded-lg border border-border-color text-text-secondary text-sm hover:text-text-primary transition-colors"
+              >
+                Torna al login
+              </button>
+            </div>
+          </div>
+        </div>
+      );
     }
 
     // Se il profilo è ancora in caricamento, mostra spinner

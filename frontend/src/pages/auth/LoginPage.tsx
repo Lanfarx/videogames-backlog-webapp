@@ -10,7 +10,7 @@ import { useToast } from '../../contexts/ToastContext';
 
 export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);  const navigate = useNavigate();
@@ -37,7 +37,7 @@ export default function LoginPage() {
         showToast('success', 'Login effettuato!', `Benvenuto/a ${profile.userName}!`);
       }
       navigate('/');    } catch (err: any) {
-      if (err.response && err.response.Status === 401) {
+      if (err.response?.status === 401) {
         const errorMessage = 'Credenziali non corrette.';
         setError(errorMessage);
         showToast('error', 'Errore di login', errorMessage);
