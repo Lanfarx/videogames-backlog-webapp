@@ -491,17 +491,32 @@ public class ActivityService(
         if (updates.Count == 0) return;
 
         var now = DateTime.UtcNow;
-        var threshold = now.AddHours(-2);
-        var gameIds = updates.Select(u => u.Game.Id).Distinct().ToList();
+        var items = updates
+            .Select(u => (
+                u.Game,
+                u.NewHours,
+                u.PreviousHours,
+                u.WasNotStarted,
+                SessionTime: source == ActivitySource.Steam
+                    && u.NewHours > u.PreviousHours
+                    && u.Game.LastPlayedAt is DateTime lp
+                    && lp <= now
+                    ? lp
+                    : now))
+            .ToList();
+
+        var minThreshold = items.Min(i => i.SessionTime).AddHours(-2);
+        var gameIds = items.Select(i => i.Game.Id).Distinct().ToList();
         var recentActivities = await context.Activities
-            .Where(a => a.UserId == userId && a.GameId != null && gameIds.Contains(a.GameId.Value) && a.Type == ActivityType.Played && a.HoursDelta != 0 && a.Timestamp >= threshold)
+            .Where(a => a.UserId == userId && a.GameId != null && gameIds.Contains(a.GameId.Value) && a.Type == ActivityType.Played && a.HoursDelta != 0 && a.Timestamp >= minThreshold)
             .OrderByDescending(a => a.Timestamp)
             .ToListAsync();
 
-        foreach (var (game, newHours, previousHours, wasNotStarted) in updates)
+        foreach (var (game, newHours, previousHours, wasNotStarted, sessionTime) in items)
         {
             var hoursDifference = newHours - previousHours;
-            var recentActivity = recentActivities.FirstOrDefault(a => a.GameId == game.Id);
+            var recentActivity = recentActivities.FirstOrDefault(a =>
+                a.GameId == game.Id && Math.Abs((sessionTime - a.Timestamp).TotalHours) <= 2);
 
             if (recentActivity != null)
             {
@@ -516,7 +531,7 @@ public class ActivityService(
                 var wasInitiated = (recentActivity.AdditionalInfo ?? "").Contains("iniziato");
                 recentActivity.AdditionalInfo = FormatPlaytimeDelta(totalDifference, wasInitiated);
                 recentActivity.HoursDelta = totalDifference;
-                recentActivity.Timestamp = now;
+                recentActivity.Timestamp = sessionTime > recentActivity.Timestamp ? sessionTime : recentActivity.Timestamp;
                 continue;
             }
 
@@ -528,14 +543,15 @@ public class ActivityService(
                 ActivityType.Played,
                 FormatPlaytimeDelta(hoursDifference, wasNotStarted),
                 source,
-                hoursDifference));
+                hoursDifference,
+                timestamp: sessionTime));
         }
     }
     // Unico punto di creazione: l'attività porta con sé utente e titolo, così sopravvive all'eliminazione del gioco.
     // Non salva: lo fa il chiamante insieme al gioco, così una sync intera è un solo SaveChanges (e il GameId di un
     // gioco appena aggiunto arriva dalla navigazione)
     private Activity AddActivity(Game game, int userId, ActivityType type, string? additionalInfo,
-        ActivitySource source, int hoursDelta = 0, string? title = null)
+        ActivitySource source, int hoursDelta = 0, string? title = null, DateTime? timestamp = null)
     {
         var activity = new Activity
         {
@@ -546,7 +562,7 @@ public class ActivityService(
             AdditionalInfo = additionalInfo,
             Source = source,
             HoursDelta = hoursDelta,
-            Timestamp = DateTime.UtcNow
+            Timestamp = timestamp ?? DateTime.UtcNow
         };
         context.Activities.Add(activity);
         return activity;

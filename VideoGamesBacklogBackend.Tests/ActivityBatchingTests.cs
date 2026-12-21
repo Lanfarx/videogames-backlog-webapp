@@ -93,4 +93,48 @@ public class ActivityBatchingTests
         Assert.Single(activities);
         Assert.Equal(ActivityType.Completed, activities[0].Type);
     }
+
+    [Fact]
+    public async Task CreatePlaytimeBulkActivityAsync_UsesLastPlayedAtForSteamAndNowForManual()
+    {
+        await using var db = CreateDbContext();
+        var service = new ActivityService(db, null!);
+
+        var steamPlayedAt = DateTime.UtcNow.Date.AddDays(-1).AddHours(21).AddMinutes(30);
+        var steamGameNew = new Game { Id = 20, UserId = 7, Title = "Balatro", LastPlayedAt = steamPlayedAt };
+        var steamGameMerge = new Game { Id = 21, UserId = 7, Title = "Slay the Spire", LastPlayedAt = steamPlayedAt };
+        var manualGame = new Game { Id = 22, UserId = 7, Title = "Tunic", LastPlayedAt = steamPlayedAt };
+
+        db.Activities.Add(new Activity
+        {
+            UserId = 7,
+            GameId = 21,
+            GameTitle = "Slay the Spire",
+            Type = ActivityType.Played,
+            HoursDelta = 1,
+            AdditionalInfo = "1 ore",
+            Timestamp = steamPlayedAt.AddHours(-1)
+        });
+        await db.SaveChangesAsync();
+
+        var beforeManual = DateTime.UtcNow;
+        await service.CreatePlaytimeBulkActivityAsync(
+            [(steamGameNew, 3, 1, false), (steamGameMerge, 4, 2, false)],
+            userId: 7,
+            ActivitySource.Steam);
+        await service.CreatePlaytimeBulkActivityAsync(
+            [(manualGame, 2, 1, false)],
+            userId: 7,
+            ActivitySource.Manual);
+        await db.SaveChangesAsync();
+
+        var byGame = await db.Activities.ToDictionaryAsync(a => a.GameId!.Value);
+        Assert.Equal(steamPlayedAt, byGame[20].Timestamp);
+        Assert.Equal(2, byGame[20].HoursDelta);
+
+        Assert.Equal(steamPlayedAt, byGame[21].Timestamp);
+        Assert.Equal(3, byGame[21].HoursDelta);
+
+        Assert.True(byGame[22].Timestamp >= beforeManual);
+    }
 }

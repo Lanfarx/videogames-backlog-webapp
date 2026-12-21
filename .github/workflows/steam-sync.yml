@@ -2,8 +2,8 @@ name: Scheduled Steam Sync
 
 on:
   schedule:
-    # 22:45 UTC = 23:45 CET (ora solare) / 00:45 CEST (ora legale)
-    - cron: '45 22 * * *'
+    # 03:17 UTC = 04:17 CET (ora solare) / 05:17 CEST (ora legale) - slot notturno non di punta; le ore Steam usano LastPlayedAt
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions: {}
