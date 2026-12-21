@@ -52,7 +52,7 @@ public class DashboardService(AppDbContext dbContext) : IDashboardService
     }
 
     // Ore per giorno dalle sessioni registrate: i giorni senza ore non compaiono.
-    // Le ore Steam sono attribuite al giorno della sincronizzazione, non a quello in cui si è giocato davvero.
+    // Le ore Steam usano LastPlayedAt (rtime_last_played) quando disponibile, altrimenti il momento della sync (es. F2P solo nei recenti).
     internal static List<DayValueDto> BuildHoursPerDay(IReadOnlyList<PlayedSession> sessions, DateTime from) =>
         sessions
             .Where(s => s.Timestamp >= from && s.HoursDelta > 0)
